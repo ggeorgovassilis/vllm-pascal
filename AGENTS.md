@@ -29,7 +29,14 @@ git log --oneline 5d6aae457..HEAD
 git diff --stat 5d6aae457..HEAD
 ```
 
-## 2. Repository map
+## 2. Development platforms
+
+| Host | Hardware | Compute capability | Notes |
+|---|---|---|---|
+| `hiphop` (this laptop) | NVIDIA RTX 4060 (mobile) | 8.9 (Ada Lovelace) | Modern GPU; runs stock vLLM — the fork's Pascal fallbacks don't apply here |
+| `frankenrig` | 8x NVIDIA Tesla P104-100 | 6.1 (Pascal) | The fork's actual sm_61 target; currently offline |
+
+## 3. Repository map
 
 Top level:
 
@@ -55,7 +62,7 @@ Inside `vllm/`:
 | `distributed/`, `multimodal/`, `compilation/` | Parallel state/comm; audio/image/video; `torch.compile` and CUDA graphs |
 | `transformers_utils/`, `lora/`, `plugins/`, `tool_parsers/`, `reasoning/`, `utils/` | HF loading, LoRA, plugins, parsers, shared utilities |
 
-## 3. What the fork changed
+## 4. What the fork changed
 
 All changes are in `5d6aae457..36e14f2c1` (44 files, +2846/−149):
 
@@ -74,7 +81,7 @@ New public entry points:
 - `NoRepeatNGramLogitsProcessor` / `MinerULogitsProcessor` builtin logits processor.
 - Realtime WebSocket demo `examples/online_serving/openai_realtime_upload_web_demo.py`.
 
-## 4. Documentation index
+## 5. Documentation index
 
 | Path | Covers |
 |---|---|
@@ -85,7 +92,7 @@ New public entry points:
 | [openai_compatible_server.md](docs/serving/openai_compatible_server.md), [offline_inference.md](docs/serving/offline_inference.md) | Server APIs; offline inference |
 | [docs/models/supported_models.md](docs/models/supported_models.md) | Supported models |
 
-## 5. Build, test, lint and workflow
+## 6. Build, test, lint and workflow
 
 **Lint/format** (see [docs/contributing/README.md](docs/contributing/README.md#linting)):
 
@@ -119,7 +126,7 @@ sweep, startup, mm-processor).
 - setuptools-scm generates `vllm/_version.py` (gitignored); falls back to `"dev"`.
 - Pascal changes need validation on real sm_61 hardware (state model + flags).
 
-## 6. Pascal notes
+## 7. Pascal notes
 
 The validated worked example is the README's **Tesla P40 Build And Run** section
 (anchor [`README.md#tesla-p40-build-and-run`](README.md#tesla-p40-build-and-run),
@@ -143,7 +150,7 @@ assuming a P40.
 - Torch pin mismatch — `pyproject.toml` pins 2.10.0 while the README validates 2.5.1+cu121; install torch first with `--no-build-isolation`.
 - No Pascal prebuilt wheels (upstream requires CC 7.0+).
 - No git tags breaks `tools/check_repo.sh` (fetch tags or `VLLM_VERSION_OVERRIDE`).
-- The dev container has no GPU — verify live hardware before assuming GPU/Python.
+- Two dev hosts (see §2 Development platforms): `hiphop` (RTX 4060, non-Pascal) and `frankenrig` (8x P104-100, Pascal, currently offline). Verify which host you're on before assuming GPU/Pascal.
 
 **Known issues** (filed 2026-12-26, label `bug`):
 
