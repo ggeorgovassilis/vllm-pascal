@@ -217,7 +217,22 @@ function(extract_unique_cuda_archs_ascending OUT_ARCHES CUDA_ARCH_FLAGS)
     endif()
 
     string_to_ver(_COMPUTE_VER ${_COMPUTE})
-    list(APPEND _CUDA_ARCHES ${_COMPUTE_VER})
+    # Keep PTX-only codegen requests (`code=compute_XX`) as an `arch+PTX`
+    # entry so the architecture intersection can preserve them.
+    string(FIND "${_ARCH}" "code=compute_" _IS_PTX)
+    if (NOT _IS_PTX EQUAL -1)
+      list(APPEND _CUDA_ARCHES "${_COMPUTE_VER}+PTX")
+    else()
+      list(APPEND _CUDA_ARCHES ${_COMPUTE_VER})
+    endif()
+  endforeach()
+
+  # If both `code=sm_XX` and `code=compute_XX` were requested for an arch,
+  # `+PTX` already implies generating both the SASS cubin and the PTX.
+  foreach(_ARCH ${_CUDA_ARCHES})
+    if ("${_ARCH}+PTX" IN_LIST _CUDA_ARCHES)
+      list(REMOVE_ITEM _CUDA_ARCHES "${_ARCH}")
+    endif()
   endforeach()
 
   list(REMOVE_DUPLICATES _CUDA_ARCHES)
@@ -353,6 +368,24 @@ function(cuda_archs_loose_intersection OUT_CUDA_ARCHS SRC_CUDA_ARCHS TGT_CUDA_AR
   list(REMOVE_DUPLICATES _PTX_ARCHS)
   list(REMOVE_DUPLICATES _SRC_CUDA_ARCHS)
 
+  # Also support +PTX requests in the target architectures (e.g. from
+  # TORCH_CUDA_ARCH_LIST="6.1+PTX"). Strip the suffix for matching and
+  # record the base arches so the matched result keeps PTX generation.
+  set(_TGT_PTX_ARCHS)
+  set(_TGT_BASE_ARCHS)
+  foreach(_arch ${_TGT_CUDA_ARCHS})
+    if(_arch MATCHES "\\+PTX$")
+      string(REPLACE "+PTX" "" _base "${_arch}")
+      list(APPEND _TGT_PTX_ARCHS "${_base}")
+      list(APPEND _TGT_BASE_ARCHS "${_base}")
+    else()
+      list(APPEND _TGT_BASE_ARCHS "${_arch}")
+    endif()
+  endforeach()
+  list(REMOVE_DUPLICATES _TGT_PTX_ARCHS)
+  list(REMOVE_DUPLICATES _TGT_BASE_ARCHS)
+  set(_TGT_CUDA_ARCHS ${_TGT_BASE_ARCHS})
+
   # If x.0a or x.0f is in SRC_CUDA_ARCHS and x.0 is in CUDA_ARCHS then we should
   # remove x.0a or x.0f from SRC_CUDA_ARCHS and add x.0a or x.0f to _CUDA_ARCHS
   set(_CUDA_ARCHS)
@@ -360,7 +393,7 @@ function(cuda_archs_loose_intersection OUT_CUDA_ARCHS SRC_CUDA_ARCHS TGT_CUDA_AR
     if(_arch MATCHES "[af]$")
       list(REMOVE_ITEM _SRC_CUDA_ARCHS "${_arch}")
       string(REGEX REPLACE "[af]$" "" _base "${_arch}")
-      if ("${_base}" IN_LIST TGT_CUDA_ARCHS)
+      if ("${_base}" IN_LIST _TGT_CUDA_ARCHS)
         list(REMOVE_ITEM _TGT_CUDA_ARCHS "${_base}")
         list(APPEND _CUDA_ARCHS "${_arch}")
       endif()
@@ -393,6 +426,9 @@ function(cuda_archs_loose_intersection OUT_CUDA_ARCHS SRC_CUDA_ARCHS TGT_CUDA_AR
     # If we found a matching _TMP_ARCH, append it to _CUDA_ARCHS
     if (_TMP_ARCH)
       list(APPEND _CUDA_ARCHS "${_TMP_ARCH}")
+      if (_ARCH IN_LIST _TGT_PTX_ARCHS)
+        list(APPEND _PTX_ARCHS "${_TMP_ARCH}")
+      endif()
     endif()
   endforeach()
 
