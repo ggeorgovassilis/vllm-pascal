@@ -279,12 +279,6 @@ vllm serve mistralai/Voxtral-Mini-4B-Realtime-2602 \
   --no-async-scheduling
 ```
 
-Client examples for the realtime WebSocket endpoint are available in:
-
-- `examples/online_serving/openai_realtime_client.py`
-- `examples/online_serving/openai_realtime_microphone_client.py`
-- `examples/online_serving/openai_realtime_upload_web_demo.py`
-
 ### 12. Verify basic health
 
 ```bash
