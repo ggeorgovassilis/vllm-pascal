@@ -158,12 +158,6 @@ venv.bak/
 # Rope project settings
 .ropeproject
 
-# mkdocs documentation
-/site
-docs/argparse
-docs/examples/*
-!docs/examples/README.md
-
 # mypy
 .mypy_cache/
 .dmypy.json
@@ -218,9 +212,6 @@ _build/
 *.hip
 *_hip*
 hip_compat.h
-
-# Benchmark dataset
-benchmarks/**/*.json
 
 # Linting
 actionlint

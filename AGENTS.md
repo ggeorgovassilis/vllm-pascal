@@ -50,10 +50,13 @@ Top level:
 | `vllm/` | Python package: engine, models, entrypoints, platforms, config, attention, sampling |
 | `csrc/` | C++/CUDA kernels and bindings (attention, moe, quantization, mamba, cpu, sparse, rocm) |
 | `CMakeLists.txt`, `cmake/` | Native-extension build; external projects (FlashMLA, QuTLASS, vllm-flash-attn — skipped on Pascal) |
-| `setup.py`, `pyproject.toml`, `requirements/` | Packaging and dependencies |
-| `tests/`, `benchmarks/` | pytest suite by area; standalone benchmark scripts |
-| `examples/` | `offline_inference/`, `online_serving/` (incl. realtime), `pooling/`, `others/` |
-| `docs/`, `tools/`, `scripts/` | MkDocs sources; `check_repo.sh`, `pre_commit/` helpers, utility scripts |
+| `setup.py`, `pyproject.toml`, `requirements/` | Packaging and dependencies (CUDA/build/test requirements; ROCm/CPU/TPU/XPU removed) |
+| `tests/` | pytest suite by area |
+| `tools/`, `scripts/` | `check_repo.sh`, `pre_commit/` helpers, utility scripts |
+| `docker/`, `.github/` | Dockerfiles and GitHub Actions workflows |
+
+`docs/`, `mkdocs.yaml`, `examples/`, `benchmarks/`, `.buildkite/` and `.gemini/`
+were removed from this fork as non-runtime paths.
 
 Inside `vllm/`:
 
@@ -84,18 +87,15 @@ New public entry points:
 
 - `AttentionBackendEnum.CUDA_PAGED_ATTN` (backend name `CUDA_PAGED_ATTN`).
 - `NoRepeatNGramLogitsProcessor` / `MinerULogitsProcessor` builtin logits processor.
-- Realtime WebSocket demo `examples/online_serving/openai_realtime_upload_web_demo.py`.
 
 ## 5. Documentation index
+
+The MkDocs documentation (`docs/` and `mkdocs.yaml`) has been removed from this
+fork. The only remaining in-repo documentation is:
 
 | Path | Covers |
 |---|---|
 | [README.md](README.md) | Overview; authoritative validated build/run path (see Pascal notes) |
-| [arch_overview.md](docs/design/arch_overview.md), [attention_backends.md](docs/design/attention_backends.md), [paged_attention.md](docs/design/paged_attention.md) | Architecture; attention backend matrix; PagedAttention |
-| [docs/contributing/README.md](docs/contributing/README.md), [incremental_build.md](docs/contributing/incremental_build.md) | Dev setup, pre-commit, pytest; incremental kernel rebuilds |
-| [env_vars.md](docs/configuration/env_vars.md), [engine_args.md](docs/configuration/engine_args.md) | `VLLM_*` env vars; engine args |
-| [openai_compatible_server.md](docs/serving/openai_compatible_server.md), [offline_inference.md](docs/serving/offline_inference.md) | Server APIs; offline inference |
-| [docs/models/supported_models.md](docs/models/supported_models.md) | Supported models |
 
 ## 6. Build, test, lint and workflow
 
@@ -104,7 +104,7 @@ and run the vLLM engine inside containers. Do not install dependencies on the
 host (no `venv`, no `pip`, no system libraries). The commands below run inside
 the container.
 
-**Lint/format** (see [docs/contributing/README.md](docs/contributing/README.md#linting)):
+**Lint/format**:
 
 ```bash
 pre-commit install
@@ -130,7 +130,7 @@ sweep, startup, mm-processor).
 
 - Python-only changes are reflected immediately by the editable install.
 - C++/CUDA changes (`csrc/`, `CMakeLists.txt`, `setup.py`) need a rebuild or the
-  incremental CMake workflow in [incremental_build.md](docs/contributing/incremental_build.md).
+  incremental CMake workflow.
 - setuptools-scm generates `vllm/_version.py` (gitignored); falls back to `"dev"`.
 - Pascal changes need validation on real sm_61 hardware (state model + flags).
 

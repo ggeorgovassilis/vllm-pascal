@@ -612,7 +612,6 @@ class precompiled_wheel_utils:
                 "Failed to fetch precompiled wheel metadata"
             )
             # The metadata.json has the following format:
-            # see .buildkite/scripts/generate-nightly-index.py for details
             """[{
     "package_name": "vllm",
     "version": "0.11.2.dev278+gdbc3d9991",
