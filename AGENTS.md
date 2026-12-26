@@ -33,8 +33,13 @@ git diff --stat 5d6aae457..HEAD
 
 | Host | Hardware | Compute capability | Notes |
 |---|---|---|---|
-| `hiphop` (this laptop) | NVIDIA RTX 4060 (mobile) | 8.9 (Ada Lovelace) | Modern GPU; runs stock vLLM — the fork's Pascal fallbacks don't apply here |
+| `hiphop` (this laptop) | NVIDIA RTX 4060 (mobile) | 8.9 (Ada Lovelace) | Build and run target Pascal sm_6.1 — not native Ada |
 | `frankenrig` | 8x NVIDIA Tesla P104-100 | 6.1 (Pascal) | The fork's actual sm_61 target; currently offline |
+
+Both hosts target Pascal sm_6.1: even on `hiphop` (whose GPU is Ada), build
+**and** run against `sm_6.1` (e.g. `TORCH_CUDA_ARCH_LIST="6.1"`) so the fork's
+Pascal code paths are what get compiled and exercised. No cheating by building
+or running on the native Ada (8.9) target.
 
 ## 3. Repository map
 
@@ -150,7 +155,7 @@ assuming a P40.
 - Torch pin mismatch — `pyproject.toml` pins 2.10.0 while the README validates 2.5.1+cu121; install torch first with `--no-build-isolation`.
 - No Pascal prebuilt wheels (upstream requires CC 7.0+).
 - No git tags breaks `tools/check_repo.sh` (fetch tags or `VLLM_VERSION_OVERRIDE`).
-- Two dev hosts (see §2 Development platforms): `hiphop` (RTX 4060, non-Pascal) and `frankenrig` (8x P104-100, Pascal, currently offline). Verify which host you're on before assuming GPU/Pascal.
+- Two dev hosts (see §2 Development platforms): `hiphop` (RTX 4060, targets sm_6.1) and `frankenrig` (8x P104-100, Pascal, currently offline). Verify which host you're on before assuming GPU/Pascal.
 
 **Known issues** (filed 2026-12-26, label `bug`):
 
