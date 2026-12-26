@@ -99,10 +99,14 @@ New public entry points:
 
 ## 6. Build, test, lint and workflow
 
+**Docker-first:** everything happens in Docker — build the project, run tests,
+and run the vLLM engine inside containers. Do not install dependencies on the
+host (no `venv`, no `pip`, no system libraries). The commands below run inside
+the container.
+
 **Lint/format** (see [docs/contributing/README.md](docs/contributing/README.md#linting)):
 
 ```bash
-uv pip install pre-commit
 pre-commit install
 pre-commit run -a
 pre-commit run --hook-stage manual markdownlint
@@ -112,7 +116,6 @@ pre-commit run --hook-stage manual mypy-3.10
 **Tests**:
 
 ```bash
-uv pip install pytest pytest-asyncio
 pytest tests/
 pytest -s -v tests/test_logger.py
 ```
