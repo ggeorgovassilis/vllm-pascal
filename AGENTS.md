@@ -31,10 +31,10 @@ git diff --stat 5d6aae457..HEAD
 
 ## 2. Development platforms
 
-| Host | Hardware | Compute capability | Notes |
+| Host | Hardware | Build/run target | Notes |
 |---|---|---|---|
-| `hiphop` (this laptop) | NVIDIA RTX 4060 (mobile) | 8.9 (Ada Lovelace) | Build and run target Pascal sm_6.1 — not native Ada |
-| `frankenrig` | 8x NVIDIA Tesla P104-100 | 6.1 (Pascal) | The fork's actual sm_61 target; currently offline |
+| `hiphop` (this laptop) | NVIDIA RTX 4060 (mobile), Ada CC 8.9 | sm_6.1 (Pascal) | |
+| `frankenrig` | 8x NVIDIA Tesla P104-100, Pascal CC 6.1 | sm_6.1 (Pascal) | currently offline |
 
 Both hosts target Pascal sm_6.1: even on `hiphop` (whose GPU is Ada), build
 **and** run against `sm_6.1` (e.g. `TORCH_CUDA_ARCH_LIST="6.1"`) so the fork's
