@@ -825,7 +825,7 @@ def _targets_pascal_cuda() -> bool:
         return False
 
     torch_arch_list = os.getenv("TORCH_CUDA_ARCH_LIST", "")
-    if re.search(r"(^|[;,\s])6\.[012]($|[;,\s])", torch_arch_list):
+    if re.search(r"(^|[;,\s])6\.[012](\+PTX)?($|[;,\s])", torch_arch_list):
         return True
 
     cmake_args = os.getenv("CMAKE_ARGS", "")

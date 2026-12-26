@@ -24,7 +24,11 @@ ARG TORCHVISION_VERSION=0.25.0
 ARG TORCHAUDIO_VERSION=2.10.0
 # Must contain 6.1: this selects the fork's Pascal build path in setup.py
 # (_targets_pascal_cuda) and CMake (skip FlashMLA/QuTLASS/vllm-flash-attn).
-ARG TORCH_CUDA_ARCH_LIST=6.1
+# The +PTX suffix additionally embeds compute_61 PTX next to the sm_61 cubin so
+# the NVIDIA driver can JIT the C++/CUDA extension on newer GPUs (e.g. the Ada
+# RTX 4060 on hiphop) without adding a native Ada architecture to the build.
+# PTX is harmless on the P40 (sm_61 cubin is still used there).
+ARG TORCH_CUDA_ARCH_LIST=6.1+PTX
 
 #################### BUILD IMAGE ####################
 FROM nvidia/cuda:${CUDA_VERSION}-devel-ubuntu24.04 AS build
