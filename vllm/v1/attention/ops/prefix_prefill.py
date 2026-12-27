@@ -977,6 +977,40 @@ def context_attention_fwd(
     # non-standard sizes (such as 544).
     TRITON_BLOCK_SIZE = 32
 
+    # Pascal (CC 6.x) has a 48 KiB (49,152 B) shared-memory limit per block.
+    # On sm_61 the non-alibi kernel's shared memory is
+    #   4 * (BLOCK_M * D + max(BLOCK_N, BLOCK_SIZE) * max(D, BLOCK_M)) bytes,
+    # where D = BLOCK_DMODEL_PADDED (independent of dtype, num_warps and
+    # USE_SINKS). The default (128, 64) tiles need 98,304 B at head_size 128,
+    # so shrink tiles until they fit. Resulting sm_61 footprints (BLOCK_SIZE=32):
+    #   D <= 32  : default (128, 64) -> 49,152 B
+    #   D == 64  : (BLOCK_M, BLOCK_N) = (128, 32) -> 49,152 B
+    #   D == 128 : (BLOCK_M, BLOCK_N) = (64, 32)  -> 49,152 B
+    #   D == 256 : (BLOCK_M, BLOCK_N) = (16, 32)  -> 49,152 B
+    # D > 256 cannot fit at any tile size with BLOCK_SIZE=32.
+    if (
+        current_platform.is_cuda()
+        and current_platform.has_device_capability(60)
+        and not current_platform.has_device_capability(80)
+    ):
+        def _sm61_shared_bytes(block_m: int, block_n: int) -> int:
+            n = max(block_n, TRITON_BLOCK_SIZE)
+            return 4 * (block_m * Lk_padded + n * max(Lk_padded, block_m))
+
+        if _sm61_shared_bytes(BLOCK_M, BLOCK_N) > 49152:
+            # Shrink BLOCK_N to the context tile first so BLOCK_M (query reuse)
+            # stays as large as the shared-memory budget permits.
+            BLOCK_N = min(BLOCK_N, TRITON_BLOCK_SIZE)
+            while BLOCK_M > 1 and _sm61_shared_bytes(BLOCK_M, BLOCK_N) > 49152:
+                BLOCK_M //= 2
+            if _sm61_shared_bytes(BLOCK_M, BLOCK_N) > 49152:
+                raise ValueError(
+                    f"prefix prefill with head_size {Lk} is not supported on "
+                    "Pascal (CC < 8.0): the Triton kernel exceeds the 48 KiB "
+                    f"shared-memory limit even with BLOCK_M=1 "
+                    f"(padded head_size={Lk_padded})."
+                )
+
     grid_fn = lambda META: (batch, head, triton.cdiv(max_input_len, META["BLOCK_M"]))
     _fwd_kernel[grid_fn](
         q,
