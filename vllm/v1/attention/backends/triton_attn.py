@@ -346,6 +346,34 @@ class TritonAttentionBackend(AttentionBackend):
     def supports_compute_capability(cls, capability: DeviceCapability) -> bool:
         return True
 
+    @classmethod
+    def supports_combination(
+        cls,
+        head_size: int,
+        dtype: torch.dtype,
+        kv_cache_dtype: CacheDType | None,
+        block_size: int,
+        use_mla: bool,
+        has_sink: bool,
+        use_sparse: bool,
+        device_capability: DeviceCapability,
+    ) -> str | None:
+        # FP8 KV cache requires native FP8 support (CUDA compute capability
+        # >= 8.9, matching CudaPlatform.supports_fp8()). The Triton attention
+        # kernels used by this backend cannot compile fp8e4nv on pre-sm_89
+        # devices and exceed the 48 KiB shared-memory limit on Pascal/sm_61.
+        if (
+            current_platform.is_cuda()
+            and kv_cache_dtype is not None
+            and kv_cache_dtype.startswith("fp8")
+            and device_capability < DeviceCapability(8, 9)
+        ):
+            return (
+                f"fp8 KV cache ({kv_cache_dtype}) requires CUDA compute "
+                f"capability >= 8.9, got {device_capability}"
+            )
+        return None
+
 
 class TritonAttentionImpl(AttentionImpl):
     def fused_output_quant_supported(self, quant_key: QuantKey):
@@ -400,6 +428,22 @@ class TritonAttentionImpl(AttentionImpl):
             )
         self.use_alibi_sqrt = use_alibi_sqrt
         self.supports_quant_query_input = current_platform.is_cuda()
+
+        # Early defense-in-depth guard for direct API users bypassing backend
+        # selection. Pascal/pre-Ampere CUDA devices have no native FP8 support
+        # and a 48 KiB shared-memory limit; fp8 KV cache requires CC >= 8.9.
+        if (
+            kv_cache_dtype.startswith("fp8")
+            and current_platform.is_cuda()
+            and current_platform.has_device_capability(60)
+            and not current_platform.has_device_capability(80)
+        ):
+            raise NotImplementedError(
+                "FP8 KV cache is not supported by TritonAttentionImpl on "
+                "Pascal/pre-Ampere CUDA devices (compute capability 6.x/7.x, "
+                "48 KiB shared-memory limit): FP8 requires compute capability "
+                ">= 8.9. Use a non-fp8 KV cache dtype such as 'auto'."
+            )
 
     def forward(
         self,
@@ -577,6 +621,21 @@ class TritonAttentionImpl(AttentionImpl):
             # For encoder attention,
             # we use direct Q, K, V tensors without caching
             return
+        # Pascal/pre-Ampere CUDA devices cannot compile/launch the fp8 KV
+        # cache update kernel (requires compute capability >= 8.9); reject
+        # before reinterpreting the cache as an fp8 dtype.
+        if (
+            self.kv_cache_dtype.startswith("fp8")
+            and current_platform.is_cuda()
+            and current_platform.has_device_capability(60)
+            and not current_platform.has_device_capability(80)
+        ):
+            raise NotImplementedError(
+                "FP8 KV cache update is not supported by TritonAttentionImpl "
+                "on Pascal/pre-Ampere CUDA devices (compute capability 6.x/7.x, "
+                "48 KiB shared-memory limit): FP8 requires compute capability "
+                ">= 8.9. Use a non-fp8 KV cache dtype such as 'auto'."
+            )
         # For decoder and cross-attention, use KV cache as before
         key_cache, value_cache = kv_cache.unbind(1)
 

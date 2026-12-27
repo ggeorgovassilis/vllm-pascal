@@ -17,6 +17,40 @@ from .prefix_prefill import context_attention_fwd
 
 float8_info = torch.finfo(current_platform.fp8_dtype())
 
+# Shared-memory limit per thread block on Pascal (sm_61).
+_PRE_AMPERE_MAX_SHARED_MEMORY_BYTES = 49152
+
+
+def _paged_attention_2d_shared_memory_bytes(
+    head_size_padded: int,
+    num_queries_per_kv_padded: int,
+    block_size: int,
+    element_size: int,
+) -> int:
+    """Conservative sm_61 shared-memory estimate for kernel_paged_attention_2d.
+
+    Verified offline with Triton 3.6 sm_61 compiles over head sizes 32..256,
+    query/KV head ratios 1..256, block sizes 16/32/64, and fp16/fp32 cache
+    dtypes. `PHYSICAL_BLOCK_SIZE`, `USE_SINKS`, `USE_ALIBI_SLOPES`,
+    `SLIDING_WINDOW` and `USE_FP8` (non-fp8 output pointer) do not change the
+    shared-memory footprint. The bound is:
+      * fp32 accumulator [Q, D]: 4 * Q * D
+      * K and V tiles [D, B] / [B, D]: 2 * B * D * element_size
+      * S/P tail when the query tile is larger than D: 4 * B * max(0, Q - D)
+      * fp32 alignment overhead for Q >= D: up to 4 * Q bytes
+    where Q = num_queries_per_kv_padded and D = head_size_padded.
+    """
+    q = num_queries_per_kv_padded
+    d = head_size_padded
+    shared_bytes = (
+        4 * q * d
+        + 2 * block_size * d * element_size
+        + 4 * block_size * max(0, q - d)
+    )
+    if element_size >= 4 and q >= d:
+        shared_bytes += 4 * q
+    return shared_bytes
+
 
 def _flatten_paged_key_cache(key_cache: torch.Tensor) -> torch.Tensor:
     num_blocks, num_kv_heads, head_chunks, block_size, x = key_cache.shape
@@ -341,6 +375,46 @@ def chunked_prefill_paged_decode(
     sinks=None,
     is_block_table_ptr: bool = False,
 ):
+    # Pascal/pre-Ampere CUDA devices have a 48 KiB shared-memory limit and no
+    # native FP8 support. Reject combinations that would bypass the torch
+    # fallback and route to the Triton prefix/paged kernels below, where
+    # fp8e4nv cannot compile (requires sm_89+) or the launch can exceed the
+    # shared-memory limit without a valid fallback.
+    is_pre_ampere_cuda = (
+        current_platform.is_cuda()
+        and current_platform.has_device_capability(60)
+        and not current_platform.has_device_capability(80)
+    )
+    if is_pre_ampere_cuda:
+        if "fp8" in kv_cache_dtype:
+            raise NotImplementedError(
+                "FP8 KV cache "
+                f"(kv_cache_dtype={kv_cache_dtype!r}) is not supported for "
+                "chunked prefill / paged decode on Pascal/pre-Ampere CUDA "
+                "devices (compute capability 6.x/7.x): FP8 requires compute "
+                "capability >= 8.9 and the Triton kernels exceed the 48 KiB "
+                "shared-memory limit. Use a non-fp8 KV cache dtype such as "
+                "'auto'."
+            )
+        if output_scale is not None:
+            raise NotImplementedError(
+                "FP8 attention output quantization (output_scale) is not "
+                "supported for chunked prefill / paged decode on "
+                "Pascal/pre-Ampere CUDA devices (compute capability 6.x/7.x): "
+                "fp8e4nv output storage requires compute capability >= 8.9 and "
+                "exceeds the 48 KiB shared-memory limit. The torch fallback "
+                "does not support output quantization; use a non-quantized "
+                "attention output."
+            )
+        if is_block_table_ptr:
+            raise NotImplementedError(
+                "is_block_table_ptr=True is not supported for chunked prefill "
+                "/ paged decode on Pascal/pre-Ampere CUDA devices (compute "
+                "capability 6.x/7.x): pointer block tables bypass the torch "
+                "fallback and route to Triton kernels limited to 48 KiB shared "
+                "memory. Pass physical block indices in the block table "
+                "instead."
+            )
     if sm_scale is None:
         sm_scale = 1.0 / (query.shape[2] ** 0.5)
 
@@ -582,6 +656,65 @@ def chunked_prefill_paged_decode(
         # The standard model directly uses the original block_size.
         # Non-standard 544 uses 32 to accommodate integer division logic.
         TRITON_BLOCK_SIZE = block_size if is_pow2 else 32
+        head_size_padded = triton.next_power_of_2(head_size)
+        if is_pre_ampere_cuda:
+            element_size = max(query.element_size(), key_cache.element_size())
+            required_shared_bytes = _paged_attention_2d_shared_memory_bytes(
+                head_size_padded=head_size_padded,
+                num_queries_per_kv_padded=num_queries_per_kv_padded,
+                block_size=TRITON_BLOCK_SIZE,
+                element_size=element_size,
+            )
+            if required_shared_bytes > _PRE_AMPERE_MAX_SHARED_MEMORY_BYTES:
+                query_lens = query_start_loc[1:] - query_start_loc[:-1]
+                has_decode = bool(torch.any(query_lens == 1).item())
+                if not has_decode:
+                    # Prefill-only batch: context_attention_fwd above already
+                    # handled every request (the 2D kernel would early-return
+                    # for all sequences because filter_by_query_len=True).
+                    return
+                can_fallback = (
+                    alibi_slopes is None
+                    and sinks is None
+                    and output_scale is None
+                    and "fp8" not in kv_cache_dtype
+                    and not is_block_table_ptr
+                    and query.dtype in (torch.float16, torch.bfloat16, torch.float32)
+                    and key_cache.dtype == query.dtype
+                    and value_cache.dtype == query.dtype
+                )
+                if can_fallback:
+                    _run_torch_paged_decode_fallback(
+                        query=query,
+                        output=output,
+                        key_cache=key_cache,
+                        value_cache=value_cache,
+                        block_table=block_table,
+                        query_start_loc=query_start_loc,
+                        seq_lens=seq_lens,
+                        sliding_window=sliding_window,
+                        sm_scale=sm_scale,
+                    )
+                    return
+                raise NotImplementedError(
+                    "Paged attention Triton kernel (kernel_paged_attention_2d) "
+                    "cannot run on Pascal/pre-Ampere CUDA devices (48 KiB / "
+                    f"{_PRE_AMPERE_MAX_SHARED_MEMORY_BYTES} B shared-memory "
+                    "limit): "
+                    f"head_size={head_size} (padded {head_size_padded}), "
+                    f"num_queries_per_kv={num_queries_per_kv} "
+                    f"(padded {num_queries_per_kv_padded}), "
+                    f"block_size={block_size} (triton {TRITON_BLOCK_SIZE}, "
+                    f"physical {real_block_size}), dtype={query.dtype}, "
+                    f"estimated shared memory={required_shared_bytes} B exceeds "
+                    f"{_PRE_AMPERE_MAX_SHARED_MEMORY_BYTES} B, "
+                    f"alibi_slopes={'yes' if use_alibi_slopes else 'no'}, "
+                    f"sinks={'yes' if sinks is not None else 'no'}, "
+                    f"sliding_window={sliding_window}. The torch SDPA fallback "
+                    "cannot represent this request (alibi slopes/attention "
+                    "sinks are unsupported); reduce the query-to-KV head "
+                    "ratio or use a smaller head size."
+                )
         if is_block_table_ptr:
             # Using the physical base address of tensors
             kv_element_size = key_cache.element_size()
@@ -626,7 +759,7 @@ def chunked_prefill_paged_decode(
             BLOCK_SIZE=TRITON_BLOCK_SIZE,
             PHYSICAL_BLOCK_SIZE=real_block_size,
             HEAD_SIZE=head_size,
-            HEAD_SIZE_PADDED=triton.next_power_of_2(head_size),
+            HEAD_SIZE_PADDED=head_size_padded,
             USE_ALIBI_SLOPES=use_alibi_slopes,
             SLIDING_WINDOW=sliding_window,
             x=key_cache.shape[4],

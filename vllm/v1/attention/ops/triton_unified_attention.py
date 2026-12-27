@@ -909,6 +909,33 @@ def unified_attention(
     assert causal, "Only causal attention is supported"
     assert q_descale is None, "Q scales not supported"
 
+    # Pascal/pre-Ampere CUDA devices have a 48 KiB shared-memory limit and no
+    # native FP8 support. FP8 tensors or output quantization cannot compile
+    # for sm_61 (fp8e4nv requires sm_89+); reject them before kernel launch.
+    if (
+        current_platform.is_cuda()
+        and current_platform.has_device_capability(60)
+        and not current_platform.has_device_capability(80)
+    ):
+        fp8_tensors = [
+            name
+            for name, tensor in (("q", q), ("k", k), ("v", v), ("out", out))
+            if str(tensor.dtype).startswith("torch.float8")
+        ]
+        reasons = []
+        if fp8_tensors:
+            reasons.append(f"fp8 tensor(s): {', '.join(fp8_tensors)}")
+        if output_scale is not None:
+            reasons.append("fp8 output quantization (output_scale)")
+        if reasons:
+            raise NotImplementedError(
+                "TRITON_ATTN unified_attention on Pascal/pre-Ampere CUDA "
+                "devices (compute capability 6.x/7.x, 48 KiB shared-memory "
+                f"limit) does not support {'; '.join(reasons)}: FP8 requires "
+                "compute capability >= 8.9 and fp8e4nv cannot compile for "
+                "sm_61. Use a non-fp8 KV cache/attention output."
+            )
+
     if sinks is not None:
         assert sinks.shape[0] == q.shape[1], "Sinks must be num_query_heads size"
 

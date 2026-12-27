@@ -7,6 +7,15 @@ from vllm.platforms import current_platform
 from vllm.triton_utils import tl, triton
 
 
+def _is_pre_ampere_cuda() -> bool:
+    # Same guard style as the other Pascal fallbacks in this fork.
+    return (
+        current_platform.is_cuda()
+        and current_platform.has_device_capability(60)
+        and not current_platform.has_device_capability(80)
+    )
+
+
 @triton.jit
 def reshape_and_cache_kernel_flash(
     key_ptr,  # [num_tokens, num_heads, head_size]
@@ -148,6 +157,14 @@ def triton_reshape_and_cache_flash(
     assert kv_cache_dtype == "auto" or kv_cache_dtype.startswith("fp8"), (
         f"unsupported kv_cache_dtype (str), got {kv_cache_dtype}."
     )
+    if kv_cache_dtype.startswith("fp8") and _is_pre_ampere_cuda():
+        raise NotImplementedError(
+            "FP8 KV cache update (triton_reshape_and_cache_flash) is not "
+            "supported on Pascal/pre-Ampere CUDA devices (compute capability "
+            "6.x/7.x, 48 KiB shared-memory limit): FP8 requires compute "
+            "capability >= 8.9 and fp8e4nv cannot compile for sm_61. Use a "
+            "non-fp8 KV cache dtype such as 'auto'."
+        )
     kv_cache_torch_dtype = (
         current_platform.fp8_dtype()
         if kv_cache_dtype.startswith("fp8")
@@ -326,6 +343,14 @@ def triton_reshape_and_cache_flash_diffkv(
     assert kv_cache_dtype == "auto" or kv_cache_dtype.startswith("fp8"), (
         f"unsupported kv_cache_dtype (str), got {kv_cache_dtype}."
     )
+    if kv_cache_dtype.startswith("fp8") and _is_pre_ampere_cuda():
+        raise NotImplementedError(
+            "FP8 KV cache update (triton_reshape_and_cache_flash_diffkv) is "
+            "not supported on Pascal/pre-Ampere CUDA devices (compute "
+            "capability 6.x/7.x, 48 KiB shared-memory limit): FP8 requires "
+            "compute capability >= 8.9 and fp8e4nv cannot compile for sm_61. "
+            "Use a non-fp8 KV cache dtype such as 'auto'."
+        )
     kv_cache_torch_dtype = (
         current_platform.fp8_dtype()
         if kv_cache_dtype.startswith("fp8")

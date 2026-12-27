@@ -744,6 +744,41 @@ def context_attention_fwd(
     sinks=None,
     is_block_table_ptr: bool = False,
 ):
+    # Pascal/pre-Ampere CUDA devices have a 48 KiB (49,152 B) shared-memory
+    # limit and no native FP8 support. Reject combinations that would bypass
+    # the torch SDPA fallback and route to the Triton kernels below, where
+    # fp8e4nv fails to compile (requires sm_89+) or the launch exceeds the
+    # shared-memory limit.
+    if (
+        current_platform.is_cuda()
+        and current_platform.has_device_capability(60)
+        and not current_platform.has_device_capability(80)
+    ):
+        if "fp8" in kv_cache_dtype:
+            raise NotImplementedError(
+                "FP8 KV cache "
+                f"(kv_cache_dtype={kv_cache_dtype!r}) is not supported for "
+                "prefix prefill on Pascal/pre-Ampere CUDA devices (compute "
+                "capability 6.x/7.x): FP8 requires compute capability >= 8.9 "
+                "and the Triton kernel exceeds the 48 KiB shared-memory "
+                "limit. Use a non-fp8 KV cache dtype such as 'auto'."
+            )
+        if fp8_out_scale is not None:
+            raise NotImplementedError(
+                "FP8 attention output quantization (fp8_out_scale) is not "
+                "supported for prefix prefill on Pascal/pre-Ampere CUDA "
+                "devices (compute capability 6.x/7.x): fp8e4nv output storage "
+                "requires compute capability >= 8.9 and exceeds the 48 KiB "
+                "shared-memory limit. Use a non-quantized attention output."
+            )
+        if is_block_table_ptr:
+            raise NotImplementedError(
+                "is_block_table_ptr=True is not supported for prefix prefill "
+                "on Pascal/pre-Ampere CUDA devices (compute capability 6.x/7.x): "
+                "block-table pointer tables bypass the torch SDPA fallback and "
+                "route to Triton kernels limited to 48 KiB shared memory. Pass "
+                "physical block indices in the block table instead."
+            )
     if (
         current_platform.is_cuda()
         and current_platform.has_device_capability(60)
