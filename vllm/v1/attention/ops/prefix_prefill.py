@@ -47,6 +47,7 @@ def _run_torch_sdpa_prefix_prefill(
     sm_scale: float,
     sliding_window: int,
     skip_decode: bool,
+    alibi_slopes: torch.Tensor | None = None,
 ) -> None:
     flat_k_cache = _flatten_paged_key_cache(k_cache)
     flat_v_cache = _flatten_paged_value_cache(v_cache)
@@ -96,8 +97,19 @@ def _run_torch_sdpa_prefix_prefill(
         if sliding_window > 0:
             allowed &= (query_positions - key_positions) < sliding_window
 
-        attn_mask = torch.zeros((query_len, seq_len), dtype=q.dtype, device=q.device)
-        attn_mask.masked_fill_(~allowed, neg_inf)
+        if alibi_slopes is None:
+            attn_mask = torch.zeros(
+                (query_len, seq_len), dtype=q.dtype, device=q.device
+            )
+            attn_mask.masked_fill_(~allowed, neg_inf)
+        else:
+            # ALiBi bias: slope[h] * (key_pos - query_pos), shape [H, Q, S].
+            slopes = alibi_slopes.to(device=q.device, dtype=torch.float32)
+            rel_pos = key_positions.to(torch.float32) - query_positions.to(
+                torch.float32
+            )
+            attn_mask = (slopes[:, None, None] * rel_pos[None, :, :]).to(q.dtype)
+            attn_mask.masked_fill_(~allowed.unsqueeze(0), neg_inf)
 
         with torch.nn.attention.sdpa_kernel(torch.nn.attention.SDPBackend.MATH):
             out = torch.nn.functional.scaled_dot_product_attention(
@@ -845,6 +857,51 @@ def context_attention_fwd(
         # due to increased use of GPU shared memory
         # if q.dtype is torch.float32:
         BLOCK = BASE_BLOCK // 2 if q_dtype_is_f32 else BASE_BLOCK
+        # Pascal (CC 6.x) has a 48 KiB (49,152 B) shared-memory limit per
+        # block. The alibi kernel's default tile overflows it for head sizes
+        # >= 128 (sm_61, BLOCK=64, head_size=128 fp16 -> 65,536 B), so shrink
+        # BLOCK_M/BLOCK_N to fit. Measured sm_61 shared memory:
+        #   BLOCK=64, head_size<=64 fp16: 24-32 KiB
+        #   BLOCK=32, head_size<=128    : 32 KiB (fp16), 36 KiB (fp32)
+        #   BLOCK=16, head_size<=256    : 32 KiB (fp16), 33 KiB (fp32)
+        is_pascal_cuda = (
+            current_platform.is_cuda()
+            and current_platform.has_device_capability(60)
+            and not current_platform.has_device_capability(80)
+        )
+        if is_pascal_cuda:
+            if Lk_padded > 256:
+                # Even BLOCK=16 exceeds the limit for head sizes > 256.
+                if "fp8" not in kv_cache_dtype:
+                    _run_torch_sdpa_prefix_prefill(
+                        q,
+                        k,
+                        v,
+                        o,
+                        k_cache,
+                        v_cache,
+                        b_loc,
+                        b_start_loc,
+                        b_seq_len,
+                        sm_scale=sm_scale,
+                        # the alibi Triton kernel ignores sliding_window
+                        sliding_window=0,
+                        skip_decode=skip_decode,
+                        alibi_slopes=alibi_slopes,
+                    )
+                    return
+                raise ValueError(
+                    f"ALiBi with head_size {Lk} and fp8 KV cache is not "
+                    "supported on Pascal (CC < 8.0): the Triton alibi kernel "
+                    "exceeds the 48 KiB shared-memory limit and the torch SDPA "
+                    "fallback does not support fp8 KV cache."
+                )
+            if Lk_padded > 128:
+                BLOCK = 16
+            elif Lk_padded > 64 or q_dtype_is_f32:
+                BLOCK = 32
+            else:
+                BLOCK = 64
         # batch, head,
         grid = (batch, head, triton.cdiv(max_input_len, BLOCK))
         _fwd_kernel_alibi[grid](
