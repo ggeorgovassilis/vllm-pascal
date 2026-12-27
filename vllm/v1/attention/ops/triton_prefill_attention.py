@@ -308,6 +308,28 @@ def context_attention_fwd(
     b_seq_len: [b]
     out: [b * s, head, head_dim]
     """
+    # Pascal/pre-Ampere CUDA devices have a 48 KiB shared-memory limit and no
+    # native FP8 support. Reject fp8 tensors before kernel selection because
+    # fp8e4nv cannot compile for sm_61 (requires sm_89+).
+    if (
+        current_platform.is_cuda()
+        and current_platform.has_device_capability(60)
+        and not current_platform.has_device_capability(80)
+    ):
+        fp8_tensors = [
+            name
+            for name, tensor in (("q", q), ("k", k), ("v", v), ("out", o))
+            if str(tensor.dtype).startswith("torch.float8")
+        ]
+        if fp8_tensors:
+            raise NotImplementedError(
+                "context_attention_fwd on Pascal/pre-Ampere CUDA devices "
+                "(compute capability 6.x/7.x, 48 KiB shared-memory limit) "
+                f"does not support fp8 tensor(s): {', '.join(fp8_tensors)}: "
+                "FP8 requires compute capability >= 8.9 and fp8e4nv cannot "
+                "compile for sm_61. Use non-fp8 attention tensors."
+            )
+
     Lq, Lk, _ = q.shape[-1], k.shape[-1], v.shape[-1]
 
     sm_scale = 1.0 / (Lq**0.5) if softmax_scale is None else softmax_scale
