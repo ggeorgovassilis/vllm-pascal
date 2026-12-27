@@ -1,11 +1,14 @@
-# docker-bake.hcl - vLLM Docker build configuration
+# docker-bake.hcl - Docker build configuration for the vLLM Pascal fork
 #
-# This file lives in vLLM repo at docker/docker-bake.hcl
+# The supported recipe is docker/Dockerfile.pascal (docker/Dockerfile is a
+# symlink to it). Builds target Pascal sm_61 only, with compute_61 PTX embedded
+# so the driver can JIT the cubin on newer GPUs (e.g. the Ada RTX 4060 test
+# host) without adding native Ada codegen.
 #
-# Usage:
-#   cd docker && docker buildx bake        # Build default target (openai)
-#   cd docker && docker buildx bake test   # Build test target
-#   docker buildx bake --print             # Show resolved config
+# Usage (from the repository root):
+#   docker buildx bake --print                # Show resolved config
+#   docker buildx bake pascal                 # Runtime image
+#   docker buildx bake test                   # Optional test image
 #
 # Reference: https://docs.docker.com/build/bake/reference/
 
@@ -16,11 +19,11 @@ variable "MAX_JOBS" {
 }
 
 variable "NVCC_THREADS" {
-  default = 8
+  default = 2
 }
 
 variable "TORCH_CUDA_ARCH_LIST" {
-  default = "8.0 8.9 9.0 10.0"
+  default = "6.1+PTX"
 }
 
 variable "COMMIT" {
@@ -30,27 +33,27 @@ variable "COMMIT" {
 # Groups
 
 group "default" {
-  targets = ["openai"]
+  targets = ["pascal"]
 }
 
 # Base targets
 
 target "_common" {
-  dockerfile = "docker/Dockerfile"
+  dockerfile = "docker/Dockerfile.pascal"
   context    = "."
   args = {
-    max_jobs             = MAX_JOBS
-    nvcc_threads         = NVCC_THREADS
-    torch_cuda_arch_list = TORCH_CUDA_ARCH_LIST
+    MAX_JOBS             = MAX_JOBS
+    NVCC_THREADS         = NVCC_THREADS
+    TORCH_CUDA_ARCH_LIST = TORCH_CUDA_ARCH_LIST
   }
 }
 
 target "_labels" {
   labels = {
-    "org.opencontainers.image.source"      = "https://github.com/vllm-project/vllm"
-    "org.opencontainers.image.vendor"      = "vLLM"
-    "org.opencontainers.image.title"       = "vLLM"
-    "org.opencontainers.image.description" = "vLLM: A high-throughput and memory-efficient inference and serving engine for LLMs"
+    "org.opencontainers.image.source"      = "https://github.com/ggeorgovassilis/vllm-pascal"
+    "org.opencontainers.image.vendor"      = "vLLM Pascal fork"
+    "org.opencontainers.image.title"       = "vLLM (Pascal sm_61)"
+    "org.opencontainers.image.description" = "vLLM Pascal fork: high-throughput LLM inference on sm_61 GPUs"
     "org.opencontainers.image.licenses"    = "Apache-2.0"
     "org.opencontainers.image.revision"    = COMMIT
   }
@@ -61,16 +64,16 @@ target "_labels" {
 
 # Build targets
 
-target "test" {
+target "pascal" {
   inherits = ["_common", "_labels"]
-  target   = "test"
-  tags     = ["vllm:test"]
+  target   = "runtime"
+  tags     = ["vllm-pascal:4-sm61"]
   output   = ["type=docker"]
 }
 
-target "openai" {
+target "test" {
   inherits = ["_common", "_labels"]
-  target   = "vllm-openai"
-  tags     = ["vllm:openai"]
+  target   = "test"
+  tags     = ["vllm-pascal:4-sm61-test"]
   output   = ["type=docker"]
 }
