@@ -32,7 +32,7 @@ variable "IMAGE_REGISTRY" {
 
 # Hash-derived tag of the pinned base images (see docker/scripts/base_images.py).
 variable "BASE_TAG" {
-  default = "sha256-27e06c61df1a89ae"
+  default = "sha256-39ad81479a7374f5"
 }
 
 variable "MAX_JOBS" {

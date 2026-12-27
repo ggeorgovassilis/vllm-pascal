@@ -56,8 +56,8 @@
 # Run:
 #   docker run --gpus all --rm vllm-pascal:5-sm61 vllm --version
 
-ARG BUILD_BASE_IMAGE=ghcr.io/ggeorgovassilis/vllm-pascal-build-base:sha256-27e06c61df1a89ae
-ARG RUNTIME_BASE_IMAGE=ghcr.io/ggeorgovassilis/vllm-pascal-runtime-base:sha256-27e06c61df1a89ae
+ARG BUILD_BASE_IMAGE=ghcr.io/ggeorgovassilis/vllm-pascal-build-base:sha256-39ad81479a7374f5
+ARG RUNTIME_BASE_IMAGE=ghcr.io/ggeorgovassilis/vllm-pascal-runtime-base:sha256-39ad81479a7374f5
 ARG PRECOMPILED_EXTENSION_IMAGE=ghcr.io/ggeorgovassilis/vllm-pascal-extension:unset
 ARG CUDA_VERSION=12.9.1
 ARG PYTHON_VERSION=3.12

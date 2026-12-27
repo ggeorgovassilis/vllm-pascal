@@ -34,7 +34,7 @@ git diff --stat 5d6aae457..HEAD
 | Host | Hardware | Build/run target | Notes |
 |---|---|---|---|
 | `hiphop` (this laptop) | NVIDIA RTX 4060 (mobile), Ada CC 8.9 | sm_6.1 (Pascal) | |
-| `frankenrig` | 8x NVIDIA Tesla P104-100, Pascal CC 6.1 | sm_6.1 (Pascal) | currently offline |
+| `frankenrig` | 8x NVIDIA Tesla P104-100, Pascal CC 6.1 | sm_6.1 (Pascal) | real sm_61 validation target |
 
 Both hosts target Pascal sm_6.1: even on `hiphop` (whose GPU is Ada), build
 **and** run against `sm_6.1` (e.g. `TORCH_CUDA_ARCH_LIST="6.1"`) so the fork's
@@ -119,6 +119,12 @@ docker build -f docker/Dockerfile.pascal --target test -t vllm-pascal:5-sm61-tes
 
 - The recipe builds Pascal `sm_61` only (`TORCH_CUDA_ARCH_LIST=6.1+PTX`);
   `docker/Dockerfile` is a symlink to `Dockerfile.pascal`.
+- The Docker recipe installs the PyTorch stack (`torch==2.10.0+cu126`,
+  `torchvision==0.25.0`, `torchaudio==2.10.0`) from the cu126 wheel index while
+  keeping the CUDA 12.9.1 toolkit for the `6.1+PTX` extension build. Use cu126
+  wheels for Pascal: the `2.10.0+cu129` wheel only ships `sm_70+` kernels and
+  fails on `sm_61` with `CUDA error: no kernel image is available for execution
+  on the device`.
 - Slow dependency layers live in pinned, hash-tagged base images built from
   `docker/Dockerfile.pascal-base` (`docker/scripts/base_images.py`); the
   application `Dockerfile.pascal` defaults `FROM` them (ghcr refs) and a local
@@ -186,15 +192,16 @@ assuming a P40.
 **Build/run gotchas:**
 
 - gcc-12 required — Ubuntu 24.04's GCC 13 is rejected by nvcc 12.2; set `CC`/`CXX`/`CMAKE_ARGS`.
-- Two CUDA versions — torch runtime 12.1 vs build toolkit 12.2; keep `CUDA_HOME` on 12.2.
+- Two CUDA versions — the README manual P40 path uses torch runtime 12.1 vs build toolkit 12.2 (keep `CUDA_HOME` on 12.2); the Docker recipe uses `torch 2.10.0+cu126` wheels with the CUDA 12.9.1 toolkit.
 - `TORCH_CUDA_ARCH_LIST="6.1"` triggers the Pascal build path (skips vllm-flash-attn and FA2/FA3/FA4).
-- Torch pin mismatch — `pyproject.toml` pins 2.10.0 while the README validates 2.5.1+cu121; install torch first with `--no-build-isolation`.
+- Torch pin mismatch — `pyproject.toml` pins `torch==2.10.0`; the Docker recipe provides `2.10.0+cu126` (Pascal-capable), while the README manual P40 path validates `2.5.1+cu121`; install torch first with `--no-build-isolation`.
+- PyTorch wheel index on sm_61 — do not use `.../whl/cu129` wheels (torch 2.10.0+cu129 ships `sm_70+` only; `torch.ones(8, device="cuda")` fails with `no kernel image is available`). The cu126 wheel's arch list includes `sm_60`/`sm_61`; `docker/Dockerfile.pascal-base` pins the cu126 index for both base images.
 - No upstream Pascal prebuilt wheels (upstream requires CC 7.0+); this fork
   builds its own precompiled extension artifact via
   `docker/scripts/precompiled_wheel.py` (local/registry, keyed to native
   inputs).
 - No git tags breaks `tools/check_repo.sh` (fetch tags or `VLLM_VERSION_OVERRIDE`).
-- Two dev hosts (see §2 Development platforms): `hiphop` (RTX 4060, targets sm_6.1) and `frankenrig` (8x P104-100, Pascal, currently offline). Verify which host you're on before assuming GPU/Pascal.
+- Two dev hosts (see §2 Development platforms): `hiphop` (RTX 4060, targets sm_6.1) and `frankenrig` (8x P104-100, Pascal, real sm_61 validation target). Verify which host you're on before assuming GPU/Pascal.
 
 **Known issues** (filed 2026-12-26, label `bug`):
 
