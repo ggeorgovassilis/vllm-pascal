@@ -6,9 +6,9 @@
 # host) without adding native Ada codegen.
 #
 # Usage (from the repository root):
-#   docker buildx bake --print                # Show resolved config
-#   docker buildx bake pascal                 # Runtime image
-#   docker buildx bake test                   # Optional test image
+#   docker buildx bake -f docker/docker-bake.hcl --print   # Show resolved config
+#   docker buildx bake -f docker/docker-bake.hcl pascal    # Runtime image
+#   docker buildx bake -f docker/docker-bake.hcl test      # Optional test image
 #
 # Reference: https://docs.docker.com/build/bake/reference/
 

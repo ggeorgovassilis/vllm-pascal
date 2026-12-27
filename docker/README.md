@@ -13,7 +13,7 @@ path.
 
 ```bash
 docker build -f docker/Dockerfile.pascal -t vllm-pascal:4-sm61 .
-# or: docker buildx bake pascal
+# or: docker buildx bake -f docker/docker-bake.hcl pascal
 ```
 
 Default build arguments:
@@ -36,7 +36,7 @@ FlashInfer cubin/jit-cache artifacts.
 
 ```bash
 docker build -f docker/Dockerfile.pascal --target test -t vllm-pascal:4-sm61-test .
-# or: docker buildx bake test
+# or: docker buildx bake -f docker/docker-bake.hcl test
 docker run --gpus all --rm vllm-pascal:4-sm61-test \
   python -m pytest -q tests/test_logger.py tests/v1/logits_processors/test_no_repeat_ngram.py
 ```

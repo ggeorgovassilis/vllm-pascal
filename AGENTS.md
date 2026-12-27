@@ -91,18 +91,36 @@ New public entry points:
 ## 5. Documentation index
 
 The MkDocs documentation (`docs/` and `mkdocs.yaml`) has been removed from this
-fork. The only remaining in-repo documentation is:
+fork. The remaining in-repo documentation is:
 
 | Path | Covers |
 |---|---|
 | [README.md](README.md) | Overview; authoritative validated build/run path (see Pascal notes) |
+| [docker/README.md](docker/README.md) | Supported Pascal Docker build recipe: build, caching, optional slim test target, smoke-run notes |
 
 ## 6. Build, test, lint and workflow
 
 **Docker-first:** everything happens in Docker — build the project, run tests,
 and run the vLLM engine inside containers. Do not install dependencies on the
-host (no `venv`, no `pip`, no system libraries). The commands below run inside
-the container.
+host (no `venv`, no `pip`, no system libraries). The lint/test commands below
+run inside the container; the Docker build commands run on the host.
+
+**Docker build/test** (see [docker/README.md](docker/README.md) for defaults,
+caching and smoke-run notes):
+
+```bash
+docker build -f docker/Dockerfile.pascal -t vllm-pascal:4-sm61 .
+docker buildx bake -f docker/docker-bake.hcl pascal   # same image via bake
+docker build -f docker/Dockerfile.pascal --target test -t vllm-pascal:4-sm61-test .  # slim test image
+```
+
+- The recipe builds Pascal `sm_61` only (`TORCH_CUDA_ARCH_LIST=6.1+PTX`);
+  `docker/Dockerfile` is a symlink to `Dockerfile.pascal`.
+- The default image has no pytest; the optional `--target test` image is a slim
+  target that adds only a pinned pytest subset.
+- Smoke runs on the Ada test host must pass `attention_backend="TRITON_ATTN"`
+  explicitly; on Pascal the default priority (`CUDA_PAGED_ATTN` →
+  `TRITON_ATTN`) applies.
 
 **Lint/format**:
 
