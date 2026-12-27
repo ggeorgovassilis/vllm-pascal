@@ -36,6 +36,19 @@ BAKE_VAR_NAMES = {
     "nvcc_threads": "NVCC_THREADS",
 }
 
+# ARGs that configure the build infrastructure (base/artifact image references
+# and cache-mount ids) rather than version pins. They are derived/overridable
+# elsewhere (docker/scripts/base_images.py, docker/scripts/precompiled_wheel.py)
+# and must not be part of the version-pin variables file.
+IGNORED_ARGS = {
+    "BUILD_BASE_IMAGE",
+    "RUNTIME_BASE_IMAGE",
+    "PRECOMPILED_EXTENSION_IMAGE",
+    "PRECOMPILED_WHEEL_KEY",
+    "CCACHE_CACHE_ID",
+    "DEPS_CACHE_ID",
+}
+
 
 def parse_dockerfile_args(dockerfile_path: Path) -> dict[str, str]:
     """Extract all ARG defaults from Dockerfile using dockerfile-parse."""
@@ -54,6 +67,9 @@ def parse_dockerfile_args(dockerfile_path: Path) -> dict[str, str]:
         # Parse ARG NAME=value (handle quotes)
         name, _, default = value.partition("=")
         name = name.strip()
+
+        if name in IGNORED_ARGS:
+            continue
 
         if name in args:
             # Keep first occurrence

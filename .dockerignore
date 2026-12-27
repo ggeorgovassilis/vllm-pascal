@@ -32,3 +32,6 @@ share/python-wheels/
 .installed.cfg
 *.egg
 MANIFEST
+
+# Local precompiled extension artifacts (consumed as a separate OCI image/context)
+/docker/precompiled

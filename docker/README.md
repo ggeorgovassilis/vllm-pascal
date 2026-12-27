@@ -9,23 +9,214 @@ PowerPC/s390x/nightly) are not maintained for this fork; the requirements for
 those platforms were removed in #3 and are not part of the supported build
 path.
 
-## Runtime image (default target)
+The recipe is split into two pinned base images plus the application image:
+
+| Image | Defined by | Contents |
+|---|---|---|
+| `ghcr.io/ggeorgovassilis/vllm-pascal-build-base:<base-tag>` | [`Dockerfile.pascal-base`](Dockerfile.pascal-base) target `build-base` | CUDA 12.9.1 devel, gcc-12/g++-12, ccache, venv, torch 2.10.0+cu129, build + runtime requirements |
+| `ghcr.io/ggeorgovassilis/vllm-pascal-runtime-base:<base-tag>` | [`Dockerfile.pascal-base`](Dockerfile.pascal-base) target `runtime-base` | CUDA 12.9.1 base, gcc-12/g++-12/python-dev (Triton runtime compiler), venv, torch 2.10.0+cu129, runtime requirements only (no pytest, no build tools) |
+| `ghcr.io/ggeorgovassilis/vllm-pascal-extension:<native-key>` | [`Dockerfile.precompiled-artifact`](Dockerfile.precompiled-artifact) | precompiled Pascal native-extension wheel + manifest |
+| `vllm-pascal:5-sm61` | [`Dockerfile.pascal`](Dockerfile.pascal) target `runtime` or `runtime-precompiled` | runtime base + small vLLM wheel layer |
+
+`<base-tag>` is the truncated SHA-256 of the base recipe inputs
+(`docker/Dockerfile.pascal-base`, `requirements/build.txt`,
+`requirements/common.txt`, `requirements/cuda.txt`, `pyproject.toml`), currently
+`sha256-27e06c61df1a89ae`. It is computed and checked by
+[`scripts/base_images.py`](scripts/base_images.py), which keeps the defaults in
+`Dockerfile.pascal` and `docker-bake.hcl` in sync. `<native-key>` is the
+truncated SHA-256 of the native build inputs; see
+[Precompiled extension wheel](#precompiled-extension-wheel).
+
+## Quick start
+
+The single obvious build command picks the precompiled extension artifact when
+one exists locally for the current native key and otherwise compiles
+`csrc-build` from source:
 
 ```bash
-docker build -f docker/Dockerfile.pascal -t vllm-pascal:4-sm61 .
-# or: docker buildx bake -f docker/docker-bake.hcl pascal
+# one-time, and after changing version pins or requirements/*.txt (local tags; no push):
+python3 docker/scripts/base_images.py build
+# optional fast path: build/load the precompiled extension artifact for this tree
+python3 docker/scripts/precompiled_wheel.py build
+# runtime image vllm-pascal:5-sm61 (precompiled if built, else source compile)
+docker/scripts/build_pascal.sh
 ```
 
-Default build arguments:
+Explicit equivalents:
+
+```bash
+docker build -f docker/Dockerfile.pascal -t vllm-pascal:5-sm61 .        # source compile (default)
+docker buildx bake -f docker/docker-bake.hcl pascal                     # same via bake
+docker buildx bake -f docker/docker-bake.hcl pascal-precompiled         # requires NATIVE_KEY, see below
+docker build -f docker/Dockerfile.pascal --target test -t vllm-pascal:5-sm61-test .
+docker/scripts/build_pascal.sh --test                                   # bake target test/test-precompiled
+```
+
+A plain `docker build`/bake does not build or pull the base images itself: by
+default the `FROM` refs are the `ghcr.io/ggeorgovassilis/...:<hash>` images. If
+they are present locally they are used without a pull; otherwise Docker pulls
+them. **Local/offline fallback** (no registry access): build them locally with
+`python3 docker/scripts/base_images.py build` (or
+`docker buildx bake -f docker/docker-bake.hcl bases`), which tags exactly the
+refs the application recipe expects. To use a mirror or different names,
+override `--build-arg BUILD_BASE_IMAGE=... --build-arg RUNTIME_BASE_IMAGE=...`
+(or `IMAGE_REGISTRY=...` for bake/`build_pascal.sh`).
+
+All `build`/`publish` helpers are run from the host; nothing in this repository
+pushes to an external registry as part of the local workflow.
+
+## Base images
+
+Base-image definitions live in [`Dockerfile.pascal-base`](Dockerfile.pascal-base)
+and use BuildKit pip cache mounts (`id=vllm-pascal-pip`) with
+`PIP_NO_CACHE_DIR` removed, so rebuilding a base after a pin/requirements change
+reuses the pip cache instead of re-downloading multi-GB torch/CUDA wheels.
+`build-base` installs `requirements/build.txt` + `requirements/cuda.txt` and
+the CUDA devel toolchain; `runtime-base` installs only the PyTorch stack plus
+`requirements/cuda.txt` and the runtime-imported `packaging`/`jinja2` pins
+(same versions as `requirements/build.txt`). The runtime base keeps
+gcc-12/g++-12, Python headers and `libgomp1`/`libibverbs1`/`libnuma1` because
+Triton compiles its CUDA driver shim at runtime.
+
+`uv` was evaluated and not adopted for the base installs: the dominant cost is
+bandwidth for the multi-GB torch/CUDA wheels (observed ~6-7 MB/s on `hiphop`),
+which `uv`'s parallel resolver does not reduce; pip now has a persistent
+BuildKit cache mount and the base images turn the install into a
+once-per-pin/requirements-change step; and keeping pip avoids changing
+resolver selection for the many unpinned `>=` dependencies in
+`requirements/common.txt`/`cuda.txt` (validated stack reproducibility). Exact
+pins (`torch==2.10.0+cu129`, `torchvision==0.25.0`, `torchaudio==2.10.0`,
+CUDA 12.9.1, Python 3.12, flashinfer-python 0.6.4, etc.) are unchanged.
+
+Helper commands:
+
+```bash
+python3 docker/scripts/base_images.py tag       # print hash tag
+python3 docker/scripts/base_images.py refs      # print BUILD_BASE_IMAGE / RUNTIME_BASE_IMAGE
+python3 docker/scripts/base_images.py check     # verify Dockerfile+bake defaults and version pins match
+python3 docker/scripts/base_images.py update    # rewrite defaults after pin/requirements changes
+python3 docker/scripts/base_images.py build     # build/tag both bases locally (sequential, shared pip cache)
+python3 docker/scripts/base_images.py build --push   # build + push both bases (external publish; not run here)
+```
+
+Bake targets: `pascal-build-base`, `pascal-runtime-base`, groups `bases`
+(parallel local build) and `bases-push` (registry output), with tags
+`<IMAGE_REGISTRY>/vllm-pascal-{build,runtime}-base:<BASE_TAG>`.
+
+**Publishing workflow** (push-capable; not executed against a remote in this
+run):
+
+1. Change pins in `docker/Dockerfile.pascal-base` and/or
+   `requirements/{build,common,cuda}.txt`/`pyproject.toml`; mirror any changed
+   version ARGs in `Dockerfile.pascal`.
+2. Run `python3 docker/scripts/base_images.py update` (rewrites the hash-tag
+   defaults in `Dockerfile.pascal` and `docker-bake.hcl`) and
+   `python3 docker/scripts/base_images.py check`; commit with the change.
+3. Authenticate to ghcr (CI: `GITHUB_TOKEN` with `write:packages`):
+   `echo "$GH_TOKEN" | docker login ghcr.io -u <user> --password-stdin`.
+4. Run `python3 docker/scripts/base_images.py build --push` to push both hash
+   tags. `docker buildx bake -f docker/docker-bake.hcl bases-push` is the
+   equivalent bake target. Tags are immutable per input hash; no `latest` tag
+   is produced. `--dry-run` prints the two bake push commands without
+   contacting a registry.
+5. Consumers either pull the hash-tagged bases implicitly via `FROM` or build
+   them locally with step 1 for offline use.
+
+## Precompiled extension wheel
+
+`docker/scripts/precompiled_wheel.py` builds, exports, verifies and (optionally)
+publishes the extension wheel produced by `csrc-build` (the native `.so`
+extensions + generated `triton_kernels` Python files), consumed through the
+fork's existing `VLLM_USE_PRECOMPILED` path.
+
+The artifact key (`sha256-<16 hex>`) is derived from:
+
+- the base-image hash tag (CUDA/Python/torch/toolchain/requirements pins),
+- `TORCH_CUDA_ARCH_LIST` (default `6.1+PTX`),
+- the normalized `csrc-build` stage text in `Dockerfile.pascal` (copy list,
+  env flags, build command; comments stripped),
+- contents of `csrc/`, `cmake/`, `CMakeLists.txt`, `setup.py`,
+  `vllm/envs.py`, `vllm/__init__.py`.
+
+Any change to those inputs produces a new key; an old artifact is never
+reused (the container build also verifies `manifest.json`'s key equals the
+`PRECOMPILED_WHEEL_KEY` build arg). Python-only changes under `vllm/` (other
+than `envs.py`/`__init__.py`) do **not** invalidate the artifact.
+
+Local artifact location (gitignored, excluded from the main build context):
+
+```text
+docker/precompiled/<native-key>/
+  vllm-0.0.0+csrc.build-cp312-cp312-linux_x86_64.whl
+  manifest.json
+```
+
+The same content is loaded as an OCI image
+`ghcr.io/ggeorgovassilis/vllm-pascal-extension:<native-key>`;
+`Dockerfile.pascal`'s `wheel-precompiled` stage copies
+`/precompiled/{manifest.json,*.whl}` from it. The artifact image is consumed
+locally (`--load` by the build script) or pulled by tag when published.
+
+Commands:
+
+```bash
+python3 docker/scripts/precompiled_wheel.py key          # current native key
+python3 docker/scripts/precompiled_wheel.py image-ref    # artifact image ref for current key
+python3 docker/scripts/precompiled_wheel.py build        # build wheel, write local dir, load artifact image
+python3 docker/scripts/precompiled_wheel.py verify       # verify manifest/wheel/image for current key
+python3 docker/scripts/precompiled_wheel.py publish      # push artifact image to registry (not run locally)
+python3 docker/scripts/precompiled_wheel.py build --no-cache  # force cold native rebuild of the artifact
+```
+
+Consume it locally without compiling (`csrc-build` is not in this chain):
+
+```bash
+NATIVE_KEY="$(python3 docker/scripts/precompiled_wheel.py key)"
+NATIVE_KEY="$NATIVE_KEY" docker buildx bake -f docker/docker-bake.hcl pascal-precompiled
+# or:
+NATIVE_KEY="$NATIVE_KEY" docker buildx bake -f docker/docker-bake.hcl pascal-precompiled --no-cache   # cold app test
+# plain docker build (pass both args explicitly):
+docker build -f docker/Dockerfile.pascal --target runtime-precompiled \
+  --build-arg PRECOMPILED_WHEEL_KEY="$NATIVE_KEY" \
+  --build-arg PRECOMPILED_EXTENSION_IMAGE="ghcr.io/ggeorgovassilis/vllm-pascal-extension:$NATIVE_KEY" \
+  -t vllm-pascal:5-sm61 .
+```
+
+`docker/scripts/build_pascal.sh` auto-selects `pascal-precompiled` when the
+artifact image for the current key exists locally, and otherwise falls back to
+the source `pascal` target. `--precompiled` requires the artifact (use
+`--pull` to allow pulling from a registry); `--source` forces compilation.
+If no artifact is available, the source build remains fully supported
+(`csrc-build` compiles with ccache and cache mounts).
+
+**Publishing workflow** (push-capable; not executed against a remote here):
+
+1. Ensure base images are present (`base_images.py build`).
+2. `python3 docker/scripts/precompiled_wheel.py build` then `verify` (artifact
+   dir + local image).
+3. `docker login ghcr.io` with a token that can write packages, then
+   `python3 docker/scripts/precompiled_wheel.py publish` (pushes
+   `ghcr.io/ggeorgovassilis/vllm-pascal-extension:<native-key>`). The image is
+   immutable per native key; rebuild when native inputs or the base tag change.
+   `--dry-run` prints the buildx push command without contacting a registry.
+4. Consumers can keep using `build_pascal.sh` after `docker pull` of the keyed
+   image, or pass `PRECOMPILED_EXTENSION_IMAGE=...:<native-key>`; the build
+   still validates the manifest key against the source tree.
+
+## Runtime image defaults
 
 | Argument | Default | Notes |
 |---|---|---|
+| `BUILD_BASE_IMAGE` | `ghcr.io/ggeorgovassilis/vllm-pascal-build-base:sha256-27e06c61df1a89ae` | hash-tagged pinned build base |
+| `RUNTIME_BASE_IMAGE` | `ghcr.io/ggeorgovassilis/vllm-pascal-runtime-base:sha256-27e06c61df1a89ae` | hash-tagged pinned runtime base |
 | `CUDA_VERSION` | `12.9.1` | Matches torch `2.10.0+cu129` |
 | `PYTHON_VERSION` | `3.12` | |
 | `TORCH_VERSION` / `TORCHVISION_VERSION` / `TORCHAUDIO_VERSION` | `2.10.0` / `0.25.0` / `2.10.0` | Matches repo pins |
 | `TORCH_CUDA_ARCH_LIST` | `6.1+PTX` | `sm_61` SASS + `compute_61` PTX only |
 | `MAX_JOBS` | `16` | Ninja jobs |
-| `NVCC_THREADS` | `2` | `num_jobs = MAX_JOBS // NVCC_THREADS` |
+| `NVCC_THREADS` | `1` | `num_jobs = MAX_JOBS // NVCC_THREADS`; also passed to nvcc `--threads` |
+| `CCACHE_CACHE_ID` | `vllm-pascal-ccache` | override for cold-cache measurements |
+| `DEPS_CACHE_ID` | `vllm-pascal-deps` | FetchContent dir mount; override for cold measurements |
 
 The default image contains no pytest/test extras. Targeting `6.1` selects the
 fork's Pascal build path, which skips FlashMLA, QuTLASS, vllm-flash-attn and
@@ -35,9 +226,10 @@ FlashInfer cubin/jit-cache artifacts.
 ## Optional test image
 
 ```bash
-docker build -f docker/Dockerfile.pascal --target test -t vllm-pascal:4-sm61-test .
+docker build -f docker/Dockerfile.pascal --target test -t vllm-pascal:5-sm61-test .
 # or: docker buildx bake -f docker/docker-bake.hcl test
-docker run --gpus all --rm vllm-pascal:4-sm61-test \
+# or with the precompiled extension: docker/scripts/build_pascal.sh --test
+docker run --gpus all --rm vllm-pascal:5-sm61-test \
   python -m pytest -q tests/test_logger.py tests/v1/logits_processors/test_no_repeat_ngram.py
 ```
 
@@ -77,15 +269,166 @@ print(out[0].outputs[0].text)
 
 This is a runtime flag/documentation note only; no engine code is changed.
 
-## Caching
+## Caching and incremental rebuilds
 
 - `csrc-build` copies only `setup.py`, `CMakeLists.txt`, `cmake/`, `csrc/`,
   `vllm/envs.py`, `vllm/__init__.py`, `README.md`, `LICENSE`. Python-only
   changes skip this stage entirely.
-- `ccache` is installed in `csrc-build` and wired in automatically by
+- `ccache` is installed in the build base and wired in automatically by
   `setup.py` as the CMake compiler launcher for C, C++ and CUDA. Its cache
   lives in a BuildKit cache mount (`id=vllm-pascal-ccache`), together with pip
   (`vllm-pascal-pip`) and FetchContent dependencies (`vllm-pascal-deps`).
+  The mount ids are overridable (`CCACHE_CACHE_ID`, `DEPS_CACHE_ID`) so cold
+  measurements use throwaway caches without evicting the persistent one.
 - The extension wheel from `csrc-build` is consumed by the `wheel` stage via
   `VLLM_USE_PRECOMPILED`, so rebuilding the final wheel after a Python-only
   change does not compile anything.
+- The final runtime image inherits `runtime-base` and adds only the vLLM wheel
+  layer; there is no `COPY --from=build /opt/venv` (previously a new ~10.9 GB
+  layer exported/unpacked on cold builds).
+
+### Cold-build methodology
+
+A **cold** application build below means:
+
+- the pinned base images for the current hash are available locally (built by
+  `base_images.py build` or pulled; base build/pull time is measured separately
+  and excluded);
+- all application build cache is bypassed (`docker buildx build/bake --no-cache`);
+- the ccache and FetchContent deps mounts are fresh throwaway ids
+  (`CCACHE_CACHE_ID=cold-...`, `DEPS_CACHE_ID=cold-...`) so there are no ccache
+  hits or cached FetchContent clones (ccache stats in the build log show 0
+  hits);
+- for the precompiled path, the keyed extension artifact image is already
+  available locally (its build time is reported separately).
+
+Host: `hiphop` (16 CPUs, 62 GiB RAM, Ada RTX 4060, target `6.1+PTX`; no real
+`sm_61` hardware here, validation is compute_61 PTX JIT on Ada).
+
+Baseline (#4 recipe, fresh cold build): **57m47s** (dependency install, cold
+native compile, ~10.9 GB `/opt/venv` copy/export).
+
+| Measurement | Command (from repo root) | Wall time |
+|---|---|---|
+| Build bases locally (once per pin/requirements change) | `python3 docker/scripts/base_images.py build` | build-base 31m58s + runtime-base 23m01s (~55m one-time; see below) |
+| Cold source build (bases only, no precompiled wheel) | `CCACHE_CACHE_ID=cold-src-... DEPS_CACHE_ID=cold-src-deps-... docker buildx bake -f docker/docker-bake.hcl pascal --no-cache` | 21m17s (1277s) |
+| Cold precompiled build (bases + precompiled extension) | `NATIVE_KEY=$(python3 docker/scripts/precompiled_wheel.py key) docker buildx bake -f docker/docker-bake.hcl pascal-precompiled --no-cache` | 36.7s |
+| Build precompiled extension artifact (once per native input change) | `python3 docker/scripts/precompiled_wheel.py build` | ~17.3m cold ccache; 4s with warm ccache/layer cache |
+
+Measured breakdown (cold source, final defaults `MAX_JOBS=16`/`NVCC_THREADS=1`):
+`csrc-build` RUN 1246.6s (FetchContent configure 220.5s, ninja compile/link
+1014.8s, wheel assembly/ccache ~6s), `wheel` 14.8s, `runtime` pip install 4.8s,
+export/unpack 8.5s; ccache hits 0/41, misses 41/41. The precompiled path
+measured 36.7s total: `wheel-precompiled` 16.1s, `runtime-precompiled` pip
+install 5.2s, export/unpack 12.4s. Relative to the #4 baseline 57m47s
+(3467s), the cold source build is ~63% shorter and the cold precompiled build
+is ~99% shorter (94x). The <15 min target is met with the precompiled
+extension available; a bases-only cold build remains dominated by the native
+compile (~17 min) plus the one-time FetchContent git fetch.
+
+Base-image build times on the same host (one-time per pin/requirements
+change, excluded from the application build times above): `build-base` 31m58s
+(apt 63.9s, venv 3.5s, pip upgrade 21.5s, torch stack 1043.7s, build+runtime
+requirements 305.6s, export/unpack 480.1s) and `runtime-base` 23m01s (torch
+stack 767.3s, runtime requirements 146.9s, export/unpack 464.7s; pip's cache
+mount is shared, but pip did not retain the pypi.nvidia.com wheel downloads
+in its HTTP cache across the two base builds, so the nvidia wheels were
+downloaded again). Resulting image sizes: `build-base` 33 GB, `runtime-base`
+17.6 GB. Pushing/pulling these large bases is the main network cost when the
+bases are not local; the base hash makes them immutable and publishable so a
+CI/registry cache pays this once per pin change.
+
+Remaining bottlenecks: base-image rebuilds are network-bound (multi-GB
+torch/CUDA downloads at ~6-7 MB/s); source builds are CPU-bound in the native
+compile (`csrc-build`); the full wheel assembly (`wheel`) and runtime pip
+install remain small serial steps; image export now only carries the small
+application layers. See the parallelism matrix below for `csrc-build` timing.
+
+### Parallelism benchmark (`MAX_JOBS` / `NVCC_THREADS`)
+
+`setup.py` computes `num_jobs = MAX_JOBS // NVCC_THREADS` for Ninja, and
+`NVCC_THREADS` is also passed to nvcc as `--threads=N`. Measured on `hiphop`
+with a genuine cold ccache (fresh throwaway `CCACHE_CACHE_ID` per row,
+`--no-cache`, target `precompiled-wheel-export` so only `csrc-build` compiles;
+FetchContent deps mount shared/warm unless noted; peak RAM is host `MemUsed`
+sampled every second minus the pre-run baseline):
+
+| `MAX_JOBS` | `NVCC_THREADS` | Ninja jobs | `csrc-build` RUN time | Peak host RAM (delta) | ccache hits / misses |
+|---|---|---|---|---|---|
+| 16 | 2 | 8 | 1331.8s compile (RUN total 1769.2s, 424.1s FetchContent configure) | +18.3 GiB | 0 / 41 |
+| 16 | 1 | 16 | 1022.6s compile (RUN total 1331.6s, 297.2s FetchContent configure) | +37.2 GiB | 0 / 41 |
+| 32 | 2 | 16 | 1020.2s compile (RUN total 1040.6s, 8.3s FetchContent configure) | +37.3 GiB | 0 / 41 |
+
+Decision: default to `MAX_JOBS=16`, `NVCC_THREADS=1` (`num_jobs=16`,
+matching the 16 host CPUs). It compiles ~23% faster than the old
+`(16,2)` (8 Ninja jobs) and ties `(32,2)` within noise while avoiding nvcc's
+per-file `--threads=2` oversubscription. Peak host RAM rises from ~18 GiB to
+~37 GiB, which fits the 62 GiB host (override `NVCC_THREADS=2`/lower
+`MAX_JOBS` on memory-constrained hosts). FetchContent configure times in the
+table varied only because the triton/cutlass git fetch is network-bound
+(cold deps ~424s, warm deps ~8s); compile time is measured from the first
+ninja object to `[44/44]` to isolate parallelism.
+
+Stage-overlap complexity (e.g. runtime dependency preparation in parallel
+with `csrc-build`) was not added: dependencies now come from the pinned base
+images, and the remaining application chain (`csrc-build` → `wheel` →
+`runtime`) is mostly one compile step plus small serial wheel/install steps.
+Duplicate torch downloads are avoided by building base images sequentially
+with a shared pip cache.
+
+### Incremental rebuilds (final recipe)
+
+Measured after the base/precompiled work on the final recipe with the
+persistent ccache warm (same methodology as #4: temp edit, rebuild, revert).
+Baseline #4: no-op 0.95s, Python-only 31.5s, non-CUDA C++-only 1m27.6s.
+
+| Change | Command | Wall time | Evidence |
+|---|---|---|---|
+| No-op rebuild | `docker/scripts/build_pascal.sh --source` (or `bake pascal`) with no source change | 1.01s (bake, warm benchmark cache id: 1.14s) | all stages CACHED / no compile, export 0.1s |
+| Python-only temp edit + revert | edit a non-native Python file under `vllm/`, rebuild, revert | 34.4s | `csrc-build` CACHED, only `wheel` (16.0s), runtime install (5.0s), export (11.6s) |
+| Non-CUDA C++ temp edit + revert | edit a `.cpp` under `csrc/`, rebuild, revert | 58.7s | ccache 40 hits / 1 miss for the 41 objects, `csrc-build` RUN 22.6s, link + wheel/runtime layers |
+
+All three are within the #4 bounds (no-op <=2s, Python-only <=60s, non-CUDA
+C++-only <=2min; baselines 0.95s / 31.5s / 1m27.6s). The Python-only edit was
+appended to `vllm/renderers/hf.py` (not copied into `csrc-build`); the C++
+edit added a temporary symbol to `csrc/cumem_allocator.cpp` so ccache missed
+only that object (cumulative stats showed 81 hits / 42 misses / 123 calls =
+40 new hits + 1 new miss for this run) and linked the extension. Both edits
+were reverted and the final clean-tree image was rebuilt with
+`docker build -f docker/Dockerfile.pascal -t vllm-pascal:5-sm61 .`
+(succeeded, 36.4s) and `docker/scripts/build_pascal.sh --source` (cached,
+1.01s). The warm ccache mount used for the incremental timing contained the
+final `(16,1)` objects (from the cold benchmark); the persistent default
+`vllm-pascal-ccache` mount was warmed with the same objects before the final
+plain `docker build`, so a normal user's second build gets the same hits.
+Note that changing `NVCC_THREADS` changes nvcc's `--threads` flag and thus
+invalidates CUDA ccache entries on the first build after the default change.
+
+## QA notes
+
+- `docker build -f docker/Dockerfile.pascal -t vllm-pascal:5-sm61 .` succeeds
+  (clean tree; 36.4s with warm cache, 21m17s cold as measured above);
+  `docker/scripts/build_pascal.sh` auto-selected the precompiled path (34.6s)
+  and `--source` succeeded from cache (1.01s).
+- Smoke on `hiphop` with `--gpus all` and explicit
+  `attention_backend="TRITON_ATTN"` answered "Hello! How can I assist you
+  today?" for `Qwen/Qwen2.5-0.5B-Instruct` (log shows
+  `Using AttentionBackendEnum.TRITON_ATTN backend`).
+- `cuobjdump` on the final image's `_C.abi3.so` showed 31 `sm_61` cubins and
+  31 PTX entries (compute_61 codegen; PTX `.target sm_61`); `_moe_C.abi3.so`
+  showed 6 `sm_61` cubins and 6 PTX entries; `cumem_allocator.abi3.so` has no
+  device code. No other SM architecture was present. The build log's only
+  codegen flags were `sm_61`/`compute_61`.
+- Build log shows `Pascal CUDA architectures detected (6.1+PTX); skipping
+  FlashMLA, QuTLASS, and vllm-flash-attn external projects. Pascal builds use
+  Triton/Torch fallbacks instead.` No FlashMLA/FA2/FA3/FA4 extension `.so`
+  files are built/installed; no `deep_gemm`/`deep_ep` distributions, no
+  `*.cubin`/`*.fatbin` files, and no `/root/.cache` FlashInfer JIT artifacts
+  exist in the default image (the `flashinfer-python` Python package is the
+  repo-pinned dependency; its cubin/jit-cache layers are not installed).
+- Default image has no pytest (`import pytest` fails; `pip show pytest` not
+  found); the optional `--target test` image built in 60.6s and passed
+  `tests/test_logger.py tests/v1/logits_processors/test_no_repeat_ngram.py`
+  (25 passed in 16.41s) with `--gpus all`.
+- Residual risk: no real `sm_61` hardware on `hiphop`; validation is via
+  `compute_61` PTX JIT on Ada. P40/P104 validation remains pending.

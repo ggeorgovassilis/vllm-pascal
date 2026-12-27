@@ -96,7 +96,7 @@ fork. The remaining in-repo documentation is:
 | Path | Covers |
 |---|---|
 | [README.md](README.md) | Overview; authoritative validated build/run path (see Pascal notes) |
-| [docker/README.md](docker/README.md) | Supported Pascal Docker build recipe: build, caching, optional slim test target, smoke-run notes |
+| [docker/README.md](docker/README.md) | Supported Pascal Docker build recipe: pinned base images, precompiled extension artifact, build/publish workflow, caching/parallelism timings, optional slim test target, smoke-run notes |
 
 ## 6. Build, test, lint and workflow
 
@@ -109,13 +109,28 @@ run inside the container; the Docker build commands run on the host.
 caching and smoke-run notes):
 
 ```bash
-docker build -f docker/Dockerfile.pascal -t vllm-pascal:4-sm61 .
-docker buildx bake -f docker/docker-bake.hcl pascal   # same image via bake
-docker build -f docker/Dockerfile.pascal --target test -t vllm-pascal:4-sm61-test .  # slim test image
+python3 docker/scripts/base_images.py build          # once / after pin or requirements change; local hash-tagged bases
+python3 docker/scripts/precompiled_wheel.py build    # optional: keyed precompiled extension artifact (fast cold path)
+docker/scripts/build_pascal.sh                       # auto: precompiled if built, else source compile
+docker buildx bake -f docker/docker-bake.hcl pascal  # source compile via bake
+docker build -f docker/Dockerfile.pascal -t vllm-pascal:5-sm61 .
+docker build -f docker/Dockerfile.pascal --target test -t vllm-pascal:5-sm61-test .  # slim test image
 ```
 
 - The recipe builds Pascal `sm_61` only (`TORCH_CUDA_ARCH_LIST=6.1+PTX`);
   `docker/Dockerfile` is a symlink to `Dockerfile.pascal`.
+- Slow dependency layers live in pinned, hash-tagged base images built from
+  `docker/Dockerfile.pascal-base` (`docker/scripts/base_images.py`); the
+  application `Dockerfile.pascal` defaults `FROM` them (ghcr refs) and a local
+  build of the bases is the offline fallback. The final runtime image no
+  longer copies the multi-GB `/opt/venv` layer.
+- The precompiled native-extension artifact is keyed by native inputs
+  (`csrc/`, `cmake/`, `CMakeLists.txt`, `setup.py`, `6.1+PTX`, base tag);
+  `docker/scripts/precompiled_wheel.py build|verify|publish` manages it under
+  `docker/precompiled/<key>/` and as
+  `ghcr.io/ggeorgovassilis/vllm-pascal-extension:<key>`. Source compile
+  remains the fallback when no artifact exists. Publish helpers support
+  ghcr pushes, but local workflow tests do not push to any external registry.
 - The default image has no pytest; the optional `--target test` image is a slim
   target that adds only a pinned pytest subset.
 - Smoke runs on the Ada test host must pass `attention_backend="TRITON_ATTN"`
@@ -174,7 +189,10 @@ assuming a P40.
 - Two CUDA versions — torch runtime 12.1 vs build toolkit 12.2; keep `CUDA_HOME` on 12.2.
 - `TORCH_CUDA_ARCH_LIST="6.1"` triggers the Pascal build path (skips vllm-flash-attn and FA2/FA3/FA4).
 - Torch pin mismatch — `pyproject.toml` pins 2.10.0 while the README validates 2.5.1+cu121; install torch first with `--no-build-isolation`.
-- No Pascal prebuilt wheels (upstream requires CC 7.0+).
+- No upstream Pascal prebuilt wheels (upstream requires CC 7.0+); this fork
+  builds its own precompiled extension artifact via
+  `docker/scripts/precompiled_wheel.py` (local/registry, keyed to native
+  inputs).
 - No git tags breaks `tools/check_repo.sh` (fetch tags or `VLLM_VERSION_OVERRIDE`).
 - Two dev hosts (see §2 Development platforms): `hiphop` (RTX 4060, targets sm_6.1) and `frankenrig` (8x P104-100, Pascal, currently offline). Verify which host you're on before assuming GPU/Pascal.
 

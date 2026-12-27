@@ -14,6 +14,14 @@
 #     (_targets_pascal_cuda) and CMake (CUDA_PASCAL_ARCHS): FlashMLA, QuTLASS,
 #     vllm-flash-attn and FA2/FA3/FA4 are skipped, and this recipe never builds
 #     DeepGEMM/DeepEP or installs FlashInfer cubins/jit-cache.
+#   * Slow-changing dependencies (CUDA toolkit, toolchain, venv, torch,
+#     requirements) live in pinned base images defined by
+#     docker/Dockerfile.pascal-base and consumed via BUILD_BASE_IMAGE /
+#     RUNTIME_BASE_IMAGE. The final runtime image inherits the runtime base
+#     instead of copying a multi-GB /opt/venv layer, so creating it only adds
+#     the small vLLM wheel layer. Base images are hash-tagged and can be built
+#     locally or pulled from ghcr.io (see docker/README.md and
+#     docker/scripts/base_images.py).
 #   * Native extensions are built in an isolated `csrc-build` stage that only
 #     sees the native/build-system inputs (CMakeLists.txt, cmake/, csrc/,
 #     setup.py). ccache and BuildKit cache mounts (ccache, pip, FetchContent
@@ -22,18 +30,35 @@
 #   * The final wheel is assembled in `wheel` from the precompiled extension
 #     wheel produced by `csrc-build` (the fork's existing VLLM_USE_PRECOMPILED
 #     path) plus the full Python tree, and installed into the runtime venv.
+#     Alternatively, `runtime-precompiled` / `test-precompiled` consume a
+#     prebuilt extension artifact (`PRECOMPILED_EXTENSION_IMAGE`, keyed by the
+#     native inputs) and never enter `csrc-build`; see
+#     docker/scripts/precompiled_wheel.py.
 #   * `test` is an optional target (`--target test`) that adds test
 #     dependencies. The default/runtime image contains no pytest/test extras.
 #
 # Build (from repository root):
-#   docker build -f docker/Dockerfile.pascal -t vllm-pascal:4-sm61 .
+#   # one-time / after pin or requirements changes (tags locally, no push):
+#   python3 docker/scripts/base_images.py build
+#   # single obvious path: uses the keyed precompiled artifact when available,
+#   # otherwise compiles from source:
+#   docker/scripts/build_pascal.sh
+#   # or explicitly, plain Docker/bake:
+#   docker build -f docker/Dockerfile.pascal -t vllm-pascal:5-sm61 .
+#   docker buildx bake -f docker/docker-bake.hcl pascal
+#   NATIVE_KEY=$(python3 docker/scripts/precompiled_wheel.py key) \
+#     docker buildx bake -f docker/docker-bake.hcl pascal-precompiled
 #
 # Optional test image:
-#   docker build -f docker/Dockerfile.pascal --target test -t vllm-pascal:4-sm61-test .
+#   docker/scripts/build_pascal.sh --test
+#   docker build -f docker/Dockerfile.pascal --target test -t vllm-pascal:5-sm61-test .
 #
 # Run:
-#   docker run --gpus all --rm vllm-pascal:4-sm61 vllm --version
+#   docker run --gpus all --rm vllm-pascal:5-sm61 vllm --version
 
+ARG BUILD_BASE_IMAGE=ghcr.io/ggeorgovassilis/vllm-pascal-build-base:sha256-27e06c61df1a89ae
+ARG RUNTIME_BASE_IMAGE=ghcr.io/ggeorgovassilis/vllm-pascal-runtime-base:sha256-27e06c61df1a89ae
+ARG PRECOMPILED_EXTENSION_IMAGE=ghcr.io/ggeorgovassilis/vllm-pascal-extension:unset
 ARG CUDA_VERSION=12.9.1
 ARG PYTHON_VERSION=3.12
 ARG TORCH_VERSION=2.10.0
@@ -47,83 +72,23 @@ ARG TORCHAUDIO_VERSION=2.10.0
 # PTX is harmless on the P40/P104 (sm_61 cubin is still used there).
 ARG TORCH_CUDA_ARCH_LIST=6.1+PTX
 ARG MAX_JOBS=16
-ARG NVCC_THREADS=2
-
-#################### DEPENDENCIES (SHARED BASE) ####################
-# Slow-changing layers live here and are shared by all build stages: system
-# packages, venv, pinned PyTorch stack and runtime requirements. Keep this
-# section stable so dependency layers stay cached.
-FROM nvidia/cuda:${CUDA_VERSION}-devel-ubuntu24.04 AS build
-
-ARG PYTHON_VERSION
-ARG TORCH_VERSION
-ARG TORCHVISION_VERSION
-ARG TORCHAUDIO_VERSION
-
-ENV DEBIAN_FRONTEND=noninteractive \
-    PIP_NO_CACHE_DIR=1 \
-    PYTHONUNBUFFERED=1
-
-# nvcc 12.9 accepts the Ubuntu 24.04 default GCC, but keep gcc-12 to match the
-# toolchain validated by the P40 recipe. libibverbs-dev/libnuma-dev are needed
-# to build and load the vLLM extensions.
-RUN apt-get update -y \
-    && apt-get install -y --no-install-recommends \
-        ca-certificates \
-        curl \
-        gcc-12 \
-        g++-12 \
-        git \
-        libibverbs-dev \
-        libnuma-dev \
-        python${PYTHON_VERSION} \
-        python${PYTHON_VERSION}-dev \
-        python${PYTHON_VERSION}-venv \
-    && rm -rf /var/lib/apt/lists/*
-
-ENV VIRTUAL_ENV=/opt/venv
-RUN python${PYTHON_VERSION} -m venv /opt/venv
-ENV PATH=/opt/venv/bin:$PATH
-
-RUN pip install --no-cache-dir --upgrade pip "setuptools>=77,<81.0.0" wheel
-
-WORKDIR /workspace/vllm-pascal
-
-COPY requirements/build.txt requirements/build.txt
-COPY requirements/common.txt requirements/common.txt
-COPY requirements/cuda.txt requirements/cuda.txt
-COPY pyproject.toml pyproject.toml
-
-# Install the pinned PyTorch stack from the CUDA 12.9 wheel index. The torch
-# version (2.10.0+cu129) satisfies the repo's `torch==2.10.0` pin.
-RUN pip install --no-cache-dir \
-        torch==${TORCH_VERSION} \
-        torchvision==${TORCHVISION_VERSION} \
-        torchaudio==${TORCHAUDIO_VERSION} \
-        --index-url https://download.pytorch.org/whl/cu129
-
-# Build and runtime Python dependencies (torch is already satisfied above).
-# This includes flashinfer-python from the repo pins, but NOT the FlashInfer
-# cubin/jit-cache image layers installed by upstream (unused on Pascal).
-RUN pip install --no-cache-dir \
-        -r requirements/build.txt \
-        -r requirements/cuda.txt \
-        --extra-index-url https://download.pytorch.org/whl/cu129
+ARG NVCC_THREADS=1
 
 #################### NATIVE EXTENSION BUILD ####################
-FROM build AS csrc-build
+# Inherits the pinned build base (CUDA devel, gcc-12, ccache, venv, torch and
+# build/runtime requirements). Only the native/build-system inputs are copied,
+# so Python/docs/test changes never invalidate this stage's compile cache.
+FROM ${BUILD_BASE_IMAGE} AS csrc-build
 
 ARG TORCH_CUDA_ARCH_LIST
 ARG MAX_JOBS
 ARG NVCC_THREADS
+# Cache-mount ids are overridable so cold-build benchmarks can use a throwaway
+# ccache/deps cache without touching the persistent incremental cache.
+ARG CCACHE_CACHE_ID=vllm-pascal-ccache
+ARG DEPS_CACHE_ID=vllm-pascal-deps
 
-# ccache is only needed while building. setup.py detects it on PATH and wires
-# it in as CMAKE_{C,CXX,CUDA}_COMPILER_LAUNCHER, so unchanged C/C++/CUDA
-# objects (including all CUDA kernels) are restored from the persistent cache
-# mount instead of being recompiled when only some sources changed.
-RUN apt-get update -y \
-    && apt-get install -y --no-install-recommends ccache \
-    && rm -rf /var/lib/apt/lists/*
+WORKDIR /workspace/vllm-pascal
 
 ENV CC=/usr/bin/gcc-12 \
     CXX=/usr/bin/g++-12 \
@@ -154,20 +119,25 @@ COPY vllm/__init__.py vllm/__init__.py
 # the Pascal skip message) in the Docker build log. The cache mounts are
 # BuildKit-managed, persistent across builds, and never part of the image
 # layer, so object files are reused without bloating the image.
-RUN --mount=type=cache,id=vllm-pascal-ccache,target=/root/.cache/ccache \
+RUN --mount=type=cache,id=${CCACHE_CACHE_ID},target=/root/.cache/ccache \
     --mount=type=cache,id=vllm-pascal-pip,target=/root/.cache/pip \
-    --mount=type=cache,id=vllm-pascal-deps,target=/workspace/vllm-pascal/.deps \
+    --mount=type=cache,id=${DEPS_CACHE_ID},target=/workspace/vllm-pascal/.deps \
     python -m pip wheel -v --no-deps --no-build-isolation --wheel-dir /tmp/csrc-dist . \
     && rm -rf build vllm.egg-info \
     && ls -lh /tmp/csrc-dist \
     && ccache --show-stats
 
-#################### PYTHON WHEEL (PRECOMPILED EXTENSIONS) ####################
+# Small export-only stage used by docker/scripts/precompiled_wheel.py to build
+# the publishable precompiled extension artifact. Requires csrc-build.
+FROM scratch AS precompiled-wheel-export
+COPY --from=csrc-build /tmp/csrc-dist/ /
+
+#################### PYTHON WHEEL (SOURCE-BUILT EXTENSIONS) ####################
 # Full source tree + already-built extension wheel. No compilation happens
 # here: setup.py's VLLM_USE_PRECOMPILED path extracts the extension .so files
 # and the generated triton_kernels Python files from the wheel built above.
 # Python-only source changes only invalidate this stage (and later ones).
-FROM build AS wheel
+FROM ${BUILD_BASE_IMAGE} AS wheel
 
 ARG TORCH_CUDA_ARCH_LIST
 
@@ -179,6 +149,8 @@ ENV CC=/usr/bin/gcc-12 \
     VLLM_DOCKER_BUILD_CONTEXT=1 \
     VLLM_SKIP_PRECOMPILED_VERSION_SUFFIX=1
 
+WORKDIR /workspace/vllm-pascal
+
 COPY --from=csrc-build /tmp/csrc-dist /precompiled-wheels
 COPY . .
 
@@ -188,54 +160,68 @@ RUN --mount=type=cache,id=vllm-pascal-pip,target=/root/.cache/pip \
     && rm -rf build .deps vllm.egg-info \
     && ls -lh /tmp/vllm-dist
 
-#################### RUNTIME IMAGE ####################
-FROM nvidia/cuda:${CUDA_VERSION}-base-ubuntu24.04 AS runtime
+#################### PYTHON WHEEL (PREBUILT EXTENSION ARTIFACT) ####################
+# Consumes a precompiled extension artifact image keyed by the native inputs
+# (docker/scripts/precompiled_wheel.py). Unlike the source chain above this
+# stage does NOT reference csrc-build, so native compilation is skipped
+# entirely. The image is usually local (`--load` by the build script) or can
+# be pulled from ghcr.io with PRECOMPILED_EXTENSION_IMAGE=<repo>:<native-key>.
+FROM ${PRECOMPILED_EXTENSION_IMAGE} AS precompiled-extension
 
-ARG PYTHON_VERSION
+FROM ${BUILD_BASE_IMAGE} AS wheel-precompiled
 
-ENV DEBIAN_FRONTEND=noninteractive \
-    PYTHONUNBUFFERED=1
+ARG TORCH_CUDA_ARCH_LIST
+ARG PRECOMPILED_WHEEL_KEY=""
 
-# Minimal runtime: Python for the venv, plus the shared libraries the vLLM
-# extensions load at runtime. CUDA runtime libraries come from the base image
-# and the PyTorch wheels in /opt/venv.
-# gcc/g++ and Python headers are required at runtime: Triton compiles its CUDA
-# driver shim (and torch.compile/Inductor C++ code) with the host compiler.
-RUN apt-get update -y \
-    && apt-get install -y --no-install-recommends \
-        gcc-12 \
-        g++-12 \
-        libgomp1 \
-        libibverbs1 \
-        libnuma1 \
-        python${PYTHON_VERSION} \
-        python${PYTHON_VERSION}-dev \
-        python${PYTHON_VERSION}-venv \
-    && rm -rf /var/lib/apt/lists/*
+ENV CC=/usr/bin/gcc-12 \
+    CXX=/usr/bin/g++-12 \
+    CMAKE_ARGS="-DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-12" \
+    VLLM_TARGET_DEVICE=cuda \
+    TORCH_CUDA_ARCH_LIST=${TORCH_CUDA_ARCH_LIST} \
+    VLLM_DOCKER_BUILD_CONTEXT=1 \
+    VLLM_SKIP_PRECOMPILED_VERSION_SUFFIX=1
 
-# Copy only the slow-changing dependency venv from `build` (cached across
-# source changes), then install the vLLM wheel in a separate small layer. A
-# Python-only source change therefore rebuilds only the small install layer,
-# not the multi-GB dependency layer.
-COPY --from=build /opt/venv /opt/venv
+WORKDIR /workspace/vllm-pascal
+
+COPY --from=precompiled-extension /precompiled /precompiled-wheels
+COPY . .
+
+# Verify that the artifact was built for the same native inputs as this source
+# tree (manifest key must equal PRECOMPILED_WHEEL_KEY), then assemble the full
+# vLLM wheel using the precompiled extension (VLLM_USE_PRECOMPILED path).
+RUN --mount=type=cache,id=vllm-pascal-pip,target=/root/.cache/pip \
+    test -n "${PRECOMPILED_WHEEL_KEY}" || { echo "error: PRECOMPILED_WHEEL_KEY build-arg is required for runtime-precompiled/test-precompiled; use docker/scripts/build_pascal.sh or pass --build-arg PRECOMPILED_WHEEL_KEY=<native-key>"; exit 1; } \
+    && test -f /precompiled-wheels/manifest.json \
+    && python -c 'import json,sys; m=json.load(open("/precompiled-wheels/manifest.json")); k=m["key"]; e=sys.argv[1]; print("precompiled artifact key:", k, "expected:", e); sys.exit(0 if k==e else 1)' "${PRECOMPILED_WHEEL_KEY}" \
+    && test "$(ls /precompiled-wheels/*.whl | wc -l)" -eq 1 \
+    && VLLM_PRECOMPILED_WHEEL_LOCATION="$(ls /precompiled-wheels/*.whl | head -n 1)" \
+        python -m pip wheel -v --no-deps --no-build-isolation --wheel-dir /tmp/vllm-dist . \
+    && rm -rf build .deps vllm.egg-info \
+    && ls -lh /tmp/vllm-dist
+
+#################### RUNTIME IMAGE (SOURCE-BUILT EXTENSIONS) ####################
+# Inherits the pinned runtime base (CUDA base + runtime libs + venv with torch
+# and runtime requirements; gcc/g++/python-dev kept for Triton). Only the small
+# vLLM wheel layer is added, so a cold build does not export/unpack a 10.9 GB
+# /opt/venv layer.
+FROM ${RUNTIME_BASE_IMAGE} AS runtime
+
 COPY --from=wheel /tmp/vllm-dist /wheels
 RUN /opt/venv/bin/python -m pip install --no-cache-dir --no-deps /wheels/vllm-*.whl \
     && rm -rf /wheels
 
-ENV PATH=/opt/venv/bin:$PATH \
-    VIRTUAL_ENV=/opt/venv \
-    CC=/usr/bin/gcc-12 \
-    CXX=/usr/bin/g++-12 \
-    VLLM_WORKER_MULTIPROC_METHOD=spawn
+#################### RUNTIME IMAGE (PREBUILT EXTENSION ARTIFACT) ####################
+FROM ${RUNTIME_BASE_IMAGE} AS runtime-precompiled
 
-WORKDIR /workspace
-
-CMD ["bash"]
+COPY --from=wheel-precompiled /tmp/vllm-dist /wheels
+RUN /opt/venv/bin/python -m pip install --no-cache-dir --no-deps /wheels/vllm-*.whl \
+    && rm -rf /wheels
 
 #################### TEST TARGET (OPTIONAL) ####################
-# Only built with `--target test`. The default/runtime image above contains no
-# pytest or test extras. Test requirements are installed before the tests are
-# copied so editing tests does not reinstall dependencies.
+# Only built with `--target test` / `--target test-precompiled`. The
+# default/runtime images above contain no pytest or test extras. Test
+# requirements are installed before the tests are copied so editing tests does
+# not reinstall dependencies.
 FROM runtime AS test
 
 # Slim, pinned pytest subset for fast tests (same pins as requirements/test.txt).
@@ -243,6 +229,24 @@ FROM runtime AS test
 # torchgeo, lm-eval, ...) are intentionally NOT installed in this optional
 # target; install them in an extended environment only if the whole suite is
 # needed. libxcb1 keeps OpenCV imports working on headless test hosts.
+RUN apt-get update -y \
+    && apt-get install -y --no-install-recommends libxcb1 \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN python -m pip install --no-cache-dir \
+        pytest==8.3.5 \
+        tblib==3.1.0
+
+COPY tests tests/
+COPY pyproject.toml pyproject.toml
+
+WORKDIR /workspace
+
+CMD ["bash"]
+
+#################### TEST TARGET (OPTIONAL, PREBUILT EXTENSION) ####################
+FROM runtime-precompiled AS test-precompiled
+
 RUN apt-get update -y \
     && apt-get install -y --no-install-recommends libxcb1 \
     && rm -rf /var/lib/apt/lists/*

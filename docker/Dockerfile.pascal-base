@@ -1,0 +1,174 @@
+# Pinned base images for the Pascal (sm_61) Docker recipe.
+#
+# These images hold the slow-changing dependency layers so application builds
+# (docker/Dockerfile.pascal) only compile/copy the vLLM tree and install the
+# small vLLM wheel. They are intentionally separate from the application
+# Dockerfile so they can be built once and published/pulled by tag.
+#
+# Tags are hash-derived from this file plus requirements/build.txt,
+# requirements/common.txt, requirements/cuda.txt and pyproject.toml; see
+# docker/scripts/base_images.py. Rebuild/re-publish when any of those inputs
+# change (the script prints the new tag and can update the defaults in
+# Dockerfile.pascal / docker-bake.hcl).
+#
+# Build locally (tags the refs used by Dockerfile.pascal defaults):
+#   python3 docker/scripts/base_images.py build
+# Build and push (not run as part of this repo's local workflow):
+#   python3 docker/scripts/base_images.py build --push
+#
+# Build the two stages directly (bake targets also exist: pascal-build-base,
+# pascal-runtime-base, bases, bases-push):
+#   docker buildx build -f docker/Dockerfile.pascal-base --target build-base \
+#     -t ghcr.io/ggeorgovassilis/vllm-pascal-build-base:<tag> .
+#   docker buildx build -f docker/Dockerfile.pascal-base --target runtime-base \
+#     -t ghcr.io/ggeorgovassilis/vllm-pascal-runtime-base:<tag> .
+
+ARG CUDA_VERSION=12.9.1
+ARG PYTHON_VERSION=3.12
+ARG TORCH_VERSION=2.10.0
+ARG TORCHVISION_VERSION=0.25.0
+ARG TORCHAUDIO_VERSION=2.10.0
+
+#################### BUILD BASE ####################
+# CUDA devel toolkit + gcc-12 toolchain + ccache + venv with the pinned
+# PyTorch stack and both build and runtime requirements. Everything needed to
+# compile the native extensions (csrc-build) lives here.
+FROM nvidia/cuda:${CUDA_VERSION}-devel-ubuntu24.04 AS build-base
+
+ARG PYTHON_VERSION
+ARG TORCH_VERSION
+ARG TORCHVISION_VERSION
+ARG TORCHAUDIO_VERSION
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+# nvcc 12.9 accepts the Ubuntu 24.04 default GCC, but keep gcc-12 to match the
+# toolchain validated by the P40 recipe. libibverbs-dev/libnuma-dev are needed
+# to build and load the vLLM extensions; ccache is wired in by setup.py as the
+# CMake compiler launcher.
+RUN apt-get update -y \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        ccache \
+        curl \
+        gcc-12 \
+        g++-12 \
+        git \
+        libibverbs-dev \
+        libnuma-dev \
+        python${PYTHON_VERSION} \
+        python${PYTHON_VERSION}-dev \
+        python${PYTHON_VERSION}-venv \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV VIRTUAL_ENV=/opt/venv
+RUN python${PYTHON_VERSION} -m venv /opt/venv
+ENV PATH=/opt/venv/bin:$PATH
+
+# Cache mount keeps pip's HTTP/wheel cache out of the image layers. Pins are
+# unchanged from the previous recipe; PIP_NO_CACHE_DIR is deliberately not set
+# so rebuilds of this base hit the cache instead of re-downloading multi-GB
+# torch/CUDA wheels.
+RUN --mount=type=cache,id=vllm-pascal-pip,target=/root/.cache/pip \
+    pip install --upgrade pip "setuptools>=77,<81.0.0" wheel
+
+WORKDIR /workspace/vllm-pascal
+
+COPY requirements/build.txt requirements/build.txt
+COPY requirements/common.txt requirements/common.txt
+COPY requirements/cuda.txt requirements/cuda.txt
+COPY pyproject.toml pyproject.toml
+
+# Install the pinned PyTorch stack from the CUDA 12.9 wheel index. The torch
+# version (2.10.0+cu129) satisfies the repo's `torch==2.10.0` pin.
+RUN --mount=type=cache,id=vllm-pascal-pip,target=/root/.cache/pip \
+    pip install \
+        torch==${TORCH_VERSION} \
+        torchvision==${TORCHVISION_VERSION} \
+        torchaudio==${TORCHAUDIO_VERSION} \
+        --index-url https://download.pytorch.org/whl/cu129
+
+# Build and runtime Python dependencies (torch is already satisfied above).
+# This includes flashinfer-python from the repo pins, but NOT the FlashInfer
+# cubin/jit-cache image layers installed by upstream (unused on Pascal).
+RUN --mount=type=cache,id=vllm-pascal-pip,target=/root/.cache/pip \
+    pip install \
+        -r requirements/build.txt \
+        -r requirements/cuda.txt \
+        --extra-index-url https://download.pytorch.org/whl/cu129
+
+#################### RUNTIME BASE ####################
+# Minimal runtime: CUDA base + Python/venv + only what the runtime needs:
+# the pinned PyTorch stack and runtime requirements (cuda.txt -> common.txt),
+# plus packaging/jinja2 which are imported by vLLM at runtime and are pinned
+# in requirements/build.txt. No build-only packages from requirements/build.txt
+# (cmake/setuptools-scm/build/grpcio-tools/ccache) and no pytest/test extras;
+# ninja remains because requirements/common.txt lists it for xgrammar/runtime.
+#
+# gcc/g++ and Python headers are still required at runtime: Triton compiles its
+# CUDA driver shim (and torch.compile/Inductor C++ code) with the host compiler.
+FROM nvidia/cuda:${CUDA_VERSION}-base-ubuntu24.04 AS runtime-base
+
+ARG PYTHON_VERSION
+ARG TORCH_VERSION
+ARG TORCHVISION_VERSION
+ARG TORCHAUDIO_VERSION
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+RUN apt-get update -y \
+    && apt-get install -y --no-install-recommends \
+        gcc-12 \
+        g++-12 \
+        libgomp1 \
+        libibverbs1 \
+        libnuma1 \
+        python${PYTHON_VERSION} \
+        python${PYTHON_VERSION}-dev \
+        python${PYTHON_VERSION}-venv \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV VIRTUAL_ENV=/opt/venv
+RUN python${PYTHON_VERSION} -m venv /opt/venv
+ENV PATH=/opt/venv/bin:$PATH
+
+WORKDIR /workspace/vllm-pascal
+
+COPY requirements/common.txt requirements/common.txt
+COPY requirements/cuda.txt requirements/cuda.txt
+COPY pyproject.toml pyproject.toml
+
+RUN --mount=type=cache,id=vllm-pascal-pip,target=/root/.cache/pip \
+    pip install --upgrade pip
+
+RUN --mount=type=cache,id=vllm-pascal-pip,target=/root/.cache/pip \
+    pip install \
+        torch==${TORCH_VERSION} \
+        torchvision==${TORCHVISION_VERSION} \
+        torchaudio==${TORCHAUDIO_VERSION} \
+        --index-url https://download.pytorch.org/whl/cu129
+
+# Runtime requirements only (cuda.txt includes common.txt). `packaging` and
+# `jinja2` are imported by vllm at runtime (vllm/renderers/hf.py,
+# vllm/transformers_utils/config.py, ...) and are pinned in requirements/build.txt;
+# install them explicitly so runtime-base does not depend on a transitive pull.
+RUN --mount=type=cache,id=vllm-pascal-pip,target=/root/.cache/pip \
+    pip install \
+        -r requirements/cuda.txt \
+        "packaging>=24.2" \
+        "jinja2>=3.1.6" \
+        --extra-index-url https://download.pytorch.org/whl/cu129
+
+ENV PATH=/opt/venv/bin:$PATH \
+    VIRTUAL_ENV=/opt/venv \
+    CC=/usr/bin/gcc-12 \
+    CXX=/usr/bin/g++-12 \
+    VLLM_WORKER_MULTIPROC_METHOD=spawn
+
+WORKDIR /workspace
+
+CMD ["bash"]

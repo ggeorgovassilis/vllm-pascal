@@ -23,7 +23,7 @@
       "default": "16"
     },
     "NVCC_THREADS": {
-      "default": "2"
+      "default": "1"
     }
   }
 }

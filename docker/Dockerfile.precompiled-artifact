@@ -1,0 +1,32 @@
+# Minimal OCI artifact image for the precompiled Pascal native extension wheel.
+#
+# Build context is the keyed artifact directory produced by
+# `python3 docker/scripts/precompiled_wheel.py build`:
+#   docker/precompiled/<native-key>/
+# containing:
+#   vllm-<version>-cp312-cp312-linux_x86_64.whl   (extension wheel)
+#   manifest.json                                 (native key + provenance)
+#
+# The image is consumed by docker/Dockerfile.pascal's `wheel-precompiled`
+# stage via `--build-arg PRECOMPILED_EXTENSION_IMAGE=...:@<native-key>`:
+#   COPY --from=<artifact image> /precompiled /precompiled-wheels
+#
+# Publish (ghcr-compatible; run by docker/scripts/precompiled_wheel.py publish):
+#   docker buildx build --push \
+#     -f docker/Dockerfile.precompiled-artifact \
+#     --build-arg ARTIFACT_KEY=<native-key> \
+#     -t ghcr.io/ggeorgovassilis/vllm-pascal-extension:<native-key> \
+#     docker/precompiled/<native-key>
+
+FROM scratch
+
+ARG ARTIFACT_KEY=unset
+
+LABEL org.opencontainers.image.source="https://github.com/ggeorgovassilis/vllm-pascal" \
+      org.opencontainers.image.title="vLLM Pascal precompiled native extension" \
+      org.opencontainers.image.description="Precompiled sm_61 + compute_61 vLLM native extensions for the Pascal fork" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.version="${ARTIFACT_KEY}"
+
+COPY manifest.json /precompiled/manifest.json
+COPY *.whl /precompiled/
