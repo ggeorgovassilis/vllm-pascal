@@ -921,15 +921,18 @@ def context_attention_fwd(
     TRITON_BLOCK_SIZE = 32
 
     # Pascal (CC 6.x) has a 48 KiB (49,152 B) shared-memory limit per block.
-    # On sm_61 the non-alibi kernel's shared memory is
-    #   4 * (BLOCK_M * D + max(BLOCK_N, BLOCK_SIZE) * max(D, BLOCK_M)) bytes,
-    # where D = BLOCK_DMODEL_PADDED (independent of dtype, num_warps and
-    # USE_SINKS). The default (128, 64) tiles need 98,304 B at head_size 128,
-    # so shrink tiles until they fit. Resulting sm_61 footprints (BLOCK_SIZE=32):
-    #   D <= 32  : default (128, 64) -> 49,152 B
-    #   D == 64  : (BLOCK_M, BLOCK_N) = (128, 32) -> 49,152 B
-    #   D == 128 : (BLOCK_M, BLOCK_N) = (64, 32)  -> 49,152 B
-    #   D == 256 : (BLOCK_M, BLOCK_N) = (16, 32)  -> 49,152 B
+    # On sm_61 the non-alibi kernel's shared memory (with
+    # N = max(BLOCK_N, BLOCK_SIZE) and D = BLOCK_DMODEL_PADDED) is:
+    #   fp16/bf16: 4 * (BLOCK_M * D + N * max(D, BLOCK_M)) bytes
+    #   fp32:      4 * ((BLOCK_M + N) * D + BLOCK_M * N) bytes
+    # It is independent of num_warps, USE_SINKS, SLIDING_WINDOW, USE_FP8 and
+    # SKIP_DECODE. The default (128, 64) tiles overflow for fp32 at all head
+    # sizes and for fp16/bf16 at head_size >= 64, so shrink tiles until they
+    # fit. Resulting sm_61 footprints (BLOCK_SIZE=32):
+    #   fp16/bf16: D<=32 (128,64)=49,152; D=64 (128,32)=49,152;
+    #              D=128 (64,32)=49,152; D=256 (16,32)=49,152
+    #   fp32:      D<=32 (128,32)=36,864; D=64 (64,32)=32,768;
+    #              D=128 (32,32)=36,864; D=256 (8,32)=41,984
     # D > 256 cannot fit at any tile size with BLOCK_SIZE=32.
     if (
         current_platform.is_cuda()
@@ -938,6 +941,8 @@ def context_attention_fwd(
     ):
         def _sm61_shared_bytes(block_m: int, block_n: int) -> int:
             n = max(block_n, TRITON_BLOCK_SIZE)
+            if q_dtype_is_f32:
+                return 4 * ((block_m + n) * Lk_padded + block_m * n)
             return 4 * (block_m * Lk_padded + n * max(Lk_padded, block_m))
 
         if _sm61_shared_bytes(BLOCK_M, BLOCK_N) > 49152:
