@@ -452,3 +452,56 @@ this section.
   (25 passed in 16.41s) with `--gpus all`.
 - Residual risk: no real `sm_61` hardware on `hiphop`; validation is via
   `compute_61` PTX JIT on Ada. P40/P104 validation remains pending.
+
+### #12 cu126 torch stack rebuild and real `sm_61` validation
+
+Issue #12 switched the PyTorch wheels from cu129 to cu126 and rebuilt the
+`sha256-39ad81479a7374f5` base images and the native key
+`sha256-4e0c48917aa8f454` on `frankenrig` (8x P104-100, CC 6.1, 4 CPUs) from
+commit `bf7289df1`. The build used host-local cache-mount seeds (pip, ccache,
+FetchContent deps); the committed recipe itself is unchanged. Selected build
+evidence:
+
+- `base_images.py check` passes for
+  `sha256-39ad81479a7374f5`; `precompiled_wheel.py verify` passes for
+  `sha256-4e0c48917aa8f454`; `docker buildx bake -f docker/docker-bake.hcl
+  --print` resolves all targets/tags and the precompiled target's
+  `PRECOMPILED_EXTENSION_IMAGE` / `PRECOMPILED_WHEEL_KEY` to the new key;
+  Dockerfile defaults, `docker/versions.json`, and bake `BASE_TAG` agree
+  (`CUDA_VERSION=12.9.1`, `TORCH_VERSION=2.10.0`,
+  `TORCHVISION_VERSION=0.25.0`, `TORCHAUDIO_VERSION=2.10.0`,
+  `TORCH_CUDA_ARCH_LIST=6.1+PTX`, `MAX_JOBS=16`, `NVCC_THREADS=1`).
+- The extension artifact was built and verified from the seeded ccache
+  (`182/252` ccache hits in the `csrc-build` layer, 47s; build log shows
+  `-gencode;arch=compute_61,code=sm_61;-gencode;arch=compute_61,code=compute_61`
+  and `Pascal CUDA architectures detected (6.1+PTX); skipping FlashMLA,
+  QuTLASS, and vllm-flash-attn external projects.`).
+- `docker/scripts/build_pascal.sh` auto-selected the precompiled path and
+  built `vllm-pascal:5-sm61`; `--test` built `vllm-pascal:5-sm61-test`.
+  A temp Python-only edit + rebuild showed `[csrc-build 8/8] CACHED` (only
+  `wheel`/`runtime` rebuilt), so the Python-only skip path still holds.
+- PyTorch CUDA check on P104 (`sm_61`): `torch 2.10.0+cu126`, CUDA
+  `12.6`, `arch_list` includes `sm_50`/`sm_60`; `torch.ones(8,
+  device="cuda") + 1`, fp16 matmul and softmax all succeed on `(6, 1)`
+  (no `no kernel image`).
+- vLLM serve with the default backend auto-selected `CUDA_PAGED_ATTN`
+  (log: `Using CUDA_PAGED_ATTN attention backend out of potential backends:
+  ['CUDA_PAGED_ATTN', 'TRITON_ATTN']`), with `--dtype half --enforce-eager
+  --max-model-len 8192 --max-num-batched-tokens 512 --enable-prefix-caching
+  --enable-chunked-prefill --enable-prompt-tokens-details`:
+  - `Qwen2.5-0.5B-Instruct` (head64): baseline HTTP 200; 1510-token chunked
+    prefill HTTP 200; exact-repeat/shared-prefix cached tokens `1504`/`1488`;
+    4-way concurrent shared-prefix batch all HTTP 200/non-empty.
+  - `Qwen2.5-3B-Instruct` (head128): same scenarios all HTTP 200 with cached
+    tokens `1504`/`1488` and 4-way concurrency; on the 8 GB P104 it needed
+    `--gpu-memory-utilization 0.95` to leave KV-cache memory after the 5.79
+    GiB model load. No `no kernel image`, `OutOfResources`, `CUDA error`, or
+    `Traceback` appeared in server logs.
+- `vllm-pascal:5-sm61-test` passed `tests/test_logger.py
+  tests/v1/logits_processors/test_no_repeat_ngram.py` (25 passed in 22.26s
+  with `--gpus all`).
+- Residual caveats for #12: the rebuilt cu126 image was validated on real
+  `sm_61` (P104-100); the Ada/`hiphop` `6.1+PTX` smoke was not re-run on the
+  new image (the #4/#5 Ada smoke above used the previous cu129 image), and a
+  native `sm_61` SASS/PTX `cuobjdump` audit of the rebuilt artifact was not
+  repeated.
