@@ -1091,11 +1091,20 @@ def context_attention_fwd(
     #   fp32:      D<=32 (128,32)=36,864; D=64 (64,32)=32,768;
     #              D=128 (32,32)=36,864; D=256 (8,32)=41,984
     # D > 256 cannot fit at any tile size with BLOCK_SIZE=32.
-    if (
+    is_pascal_cuda = (
         current_platform.is_cuda()
         and current_platform.has_device_capability(60)
         and not current_platform.has_device_capability(80)
-    ):
+    )
+    # 8 warps keeps the sm_61-tiled Triton kernel's per-thread
+    # register/stack pressure low. With 4 warps on the 64x32 sm_61 tiles the
+    # compiled kernel spilled to a 9,808 B per-thread stack (32 regs), which
+    # made the CUDA driver reserve ~256 MiB of local memory for the launch and
+    # OOM at runtime under KV-cache memory pressure on 8 GB P104s (measured on
+    # sm_61: 8 warps -> 255 regs, 512 B stack, ~34 MiB total launch footprint,
+    # ~9x faster). Non-Pascal keeps the original 4-warp launch.
+    num_warps = 8 if is_pascal_cuda else 4
+    if is_pascal_cuda:
         def _sm61_shared_bytes(block_m: int, block_n: int) -> int:
             n = max(block_n, TRITON_BLOCK_SIZE)
             if q_dtype_is_f32:
@@ -1187,7 +1196,7 @@ def context_attention_fwd(
         BLOCK_N=BLOCK_N,
         num_unroll_cache=4,
         num_unroll_request=1,
-        num_warps=4,
+        num_warps=num_warps,
         num_stages=1,
         USE_SINKS=sinks is not None,
         **extra_kargs,

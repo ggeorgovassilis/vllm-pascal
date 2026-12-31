@@ -227,6 +227,8 @@ def test_prefix_prefill_routes_pascal_to_tiled_triton(monkeypatch):
     assert kwargs["BLOCK_SIZE"] == 32
     assert kwargs["BLOCK_DMODEL"] == 128
     assert kwargs["num_queries_per_kv"] == 4
+    # 8 warps avoids sm_61 register spills/stack (see prefix_prefill.py).
+    assert kwargs["num_warps"] == 8
 
 
 def test_prefix_prefill_routes_sm89_to_default_triton_tiles(monkeypatch):
@@ -245,6 +247,7 @@ def test_prefix_prefill_routes_sm89_to_default_triton_tiles(monkeypatch):
     kwargs = kernel.launches[0]["kwargs"]
     assert kwargs["BLOCK_M"] == 128
     assert kwargs["BLOCK_N"] == 64
+    assert kwargs["num_warps"] == 4
 
 
 def test_prefix_prefill_large_head_routes_pascal_to_bounded_torch(monkeypatch):
