@@ -505,3 +505,86 @@ evidence:
   new image (the #4/#5 Ada smoke above used the previous cu129 image), and a
   native `sm_61` SASS/PTX `cuobjdump` audit of the rebuilt artifact was not
   repeated.
+
+### #2 sm_61 256K long-context attention and 256K serving validation
+
+Issue #2 was filed against the old V0 image; at `main` `f639b496e` (V1 engine
+only) the remaining blockers were a pre-Volta `torch.compile` failure at TP > 1
+and the quadratic-memory torch SDPA prefix-prefill fallback. Branch
+`2-sm61-256k-context` (commits `176e0d040`, `736ba6f39`, `553ffa3f0`; branch
+head `553ffa3f0`, not merged at time of writing) fixes both and was validated
+on `frankenrig` (8x P104-100 8 GB, CC 6.1) with branch images
+`vllm-pascal:2-sm61-256k` / `vllm-pascal:2-sm61-256k-test` built from
+`553ffa3f0`. The default `vllm-pascal:5-sm61` tag was not modified.
+
+Code changes:
+
+- `vllm/platforms/cuda.py`: `CudaPlatformBase._supports_inductor()` returns
+  false below CC 7.0; `simple_compile_backend` and `get_compile_backend()` now
+  return `eager` instead of `inductor`. This fixes `GPUTooOldForTriton` from
+  standalone `@torch.compile` helpers (e.g. `get_masked_input_and_mask` at
+  TP > 1, even with `--enforce-eager`); new test
+  `tests/platforms/test_pascal_compile_backend.py`.
+- `vllm/v1/attention/ops/prefix_prefill.py`: Pascal `context_attention_fwd`
+  routes to the sm_61-tiled Triton `_fwd_kernel` when the 48 KiB shared-memory
+  tile fits (Qwen3-4B head 128 fp16: `BLOCK_M=64`, `BLOCK_N=32`,
+  `BLOCK_SIZE=32`, shared 49,152 B); Pascal non-alibi launches use
+  `num_warps=8` (vs 4 elsewhere) to avoid register spills.
+  `_run_torch_sdpa_prefix_prefill` is now a bounded fallback: query tiles of
+  64, key tiles capped by a 64 MiB fp32 logits budget, online softmax, and a
+  per-tile gather of only touched KV-cache blocks. The #11
+  fp8/block-pointer/alibi/sinks/head>256 guards remain.
+- `vllm/v1/attention/ops/chunked_prefill_paged_decode.py`: Pascal uses the
+  existing custom CUDA `ops.paged_attention_v1/v2` (pure decode) or Triton
+  `kernel_paged_attention_2d` (mixed batches, 16,384 B shared for Qwen3)
+  instead of the full-cache SDPA fallback; `_run_torch_paged_decode_fallback`
+  tiles the key scan with online softmax and gathers only touched blocks.
+- New `tests/v1/attention/test_pascal_long_context_attention.py` covers the
+  Pascal routing, bounded tiling, dense-reference correctness and #11 guards.
+
+Validation on `frankenrig` (final branch image, version
+`0.1.dev14622+g553ffa3f0.d20261231`), invocation `--dtype half --max-model-len
+262144 --gpu-memory-utilization 0.95 --tensor-parallel-size 8 --enforce-eager
+--load-format dummy`:
+
+- Startup: default `CUDA_PAGED_ATTN`; `Available KV cache memory: 5.1 GiB`;
+  KV cache **297,008 tokens** / 18,563 blocks; `Maximum concurrency for
+  262,144 tokens per request: 1.13x`; `/health` 200; `/v1/models`
+  `max_model_len: 262144`.
+- Long-context `/v1/completions` (unique prompts, `max_tokens=4`, peak sampled
+  across all 8 GPUs): 16,010 tokens 75.3 s; 32,010 127.4 s; 64,010 356.6 s;
+  128,011 1,116.3 s; 261,011 3,977.7 s (~66.3 min). All HTTP 200, GPU peak
+  flat at 8,085 MiB, server healthy, 0 error lines.
+- Short-prompt/prefix-cache regression on the same 256K config: baseline
+  5-token prompt 200 (3.46 s); 4,007-token chunked prompt 200 (33.89 s);
+  exact repeat 200 in 1.37 s with `cached_tokens: 4000`; 3-way concurrent
+  shared-prefix requests all 200 with `cached_tokens: 3008` on the reuse ones;
+  0 error lines.
+- `--attention-backend TRITON_ATTN` on the same 256K config: healthy startup,
+  all 8 workers on `TRITON_ATTN`, KV 297,008 tokens / 1.13x; 4,007-token
+  prompt HTTP 200 in 21.6 s; 0 error lines.
+- Tests: `vllm-pascal:2-sm61-256k-test` passed
+  `tests/v1/attention/test_pascal_long_context_attention.py
+  tests/v1/attention/test_pascal_sm61_guards.py
+  tests/platforms/test_pascal_compile_backend.py` -> **46 passed in 28.32 s**.
+- Hardware numerical suite at `553ffa3f0` on P104: **12/12 PASS** against a
+  dense fp32 reference (max_abs_diff 5.7e-6 .. 1.7e-4, tol 0.05), covering
+  plain/extend/batch/sliding/alibi Triton prefill, chunked prefill + Triton
+  paged-2d decode, custom CUDA paged v1/v2 decode, and bounded torch
+  prefix/decode fallbacks; fallback peak memory flat (32.99 MiB at seq 4096
+  vs 36.53 MiB at seq 32768).
+
+Evidence on `frankenrig` under `/home/george/vllm-pascal-2/`:
+`phase2-e2e-results.txt`, `phase2-e2e_<N>.out`, `phase2-e2e-server.log`,
+`phase2-regression-short-results.txt`, `phase2-regression-short-server.log`,
+`phase2-regression-triton-server.log`, `phase2-hw-validate-4.log`,
+`phase2-final-pytest.log`, `phase2-final-build-runtime-2.log`,
+`phase2-final-build-test-2.log`; phase-1/2 probes, scripts and logs are in the
+same directory.
+
+Caveats: long-context prefill is memory-bounded and correct on 8x P104-100 but
+slow (4K ~34 s, 128K ~18.6 min, 261K ~66.3 min); further speed tuning is
+separate work. Validation used `--load-format dummy` with only the model
+config/tokenizer downloaded, so it verifies startup/memory/throughput/prefix
+caching, not real-weight output quality. The branch was not merged at the time
+of writing.

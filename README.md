@@ -180,6 +180,66 @@ docker run --gpus all --rm -p 8012:8012 -e VLLM_WORKER_MULTIPROC_METHOD=spawn \
     --no-async-scheduling
 ```
 
+### Run a 256K-context model on 8x P104-100
+
+On a cluster of 8x NVIDIA P104-100 (8 GB, `sm_61`) the default Pascal attention
+path serves `Qwen3-4B-Instruct-2507` with a 262,144-token context. Build
+`vllm-pascal:5-sm61` from a tree containing the #2 fixes (branch
+`2-sm61-256k-context` or `main` once merged):
+
+```bash
+docker run --gpus all --rm -p 8013:8013 -e VLLM_WORKER_MULTIPROC_METHOD=spawn \
+  --shm-size 4g \
+  vllm-pascal:5-sm61 \
+  vllm serve Qwen/Qwen3-4B-Instruct-2507 \
+    --host 0.0.0.0 \
+    --port 8013 \
+    --served-model-name Qwen3-4B-Instruct-2507 \
+    --dtype half \
+    --max-model-len 262144 \
+    --gpu-memory-utilization 0.95 \
+    --tensor-parallel-size 8 \
+    --enforce-eager
+```
+
+Expected startup signals:
+
+- The default attention backend auto-selects `CUDA_PAGED_ATTN` (from
+  `['CUDA_PAGED_ATTN', 'TRITON_ATTN']`).
+- The KV cache reports `297,008 tokens` (`18,563` blocks) and
+  `Maximum concurrency for 262,144 tokens per request: 1.13x`.
+- `/health` returns 200 and `/v1/models` reports `max_model_len: 262144`.
+- Chunked prefill and prefix caching stay enabled by default in V1; do not pass
+  `--no-enable-chunked-prefill` or `--no-enable-prefix-caching`.
+
+`--attention-backend TRITON_ATTN` also works with the same 256K configuration
+(health 200, KV cache 297,008 tokens, 4K prompt served in ~22 s).
+
+The validation run on 8x P104-100 used `--load-format dummy` because only the
+model config and tokenizer were downloaded; omit it to serve real weights.
+`--load-format dummy` skips weight loading, so generated text is meaningless
+and only startup, memory, and throughput behavior are validated.
+
+**Prefill-time caveat:** long-context prefill is memory-bounded and correct on
+8x P104-100, but slow. Measured `/v1/completions` latencies (default
+`CUDA_PAGED_ATTN`, chunked prefill, prefix caching, `max_tokens=4`) were:
+
+| Prompt tokens | Elapsed |
+|---:|---:|
+| 4,007 | 33.9 s |
+| 16,010 | 75 s |
+| 32,010 | 127 s |
+| 64,010 | 357 s |
+| 128,011 | 1,116 s (~18.6 min) |
+| 261,011 | 3,978 s (~66 min) |
+
+GPU peak memory stayed flat at 8,085 MiB across all prompts and the server
+remained healthy. Short prompts and prefix caching still work on the same 256K
+configuration: an exact repeat of a 4,007-token prompt reused 4,000 cached
+tokens (1.37 s), and 3-way concurrent shared-prefix requests all returned HTTP
+200 with 3,008 cached tokens on the reuse requests. Further prefill speed
+tuning is separate work.
+
 ### Verify basic health
 
 ```bash
@@ -189,6 +249,8 @@ curl http://127.0.0.1:8011/health
 curl http://127.0.0.1:8011/v1/models
 curl http://127.0.0.1:8012/health
 curl http://127.0.0.1:8012/v1/models
+curl http://127.0.0.1:8013/health
+curl http://127.0.0.1:8013/v1/models
 ```
 
 ### Known Pascal-specific runtime notes
@@ -200,7 +262,9 @@ curl http://127.0.0.1:8012/v1/models
 - For MinerU2.5 on P40, force `--dtype half` and keep `--max-num-seqs 1` unless you have verified a larger concurrency setting on your card.
 - MinerU2.5 uses the existing Qwen2-VL implementation in this fork; Pascal uses safe pre-Volta attention fallbacks for the vision path.
 - This fork includes built-in handling for MinerU's `no_repeat_ngram_size` extra arg, so `mineru-vl-utils` works without adding a separate logits processor plugin.
-- The validated path is vLLM serving plus Qwen3-ASR transcription / realtime transcription on P40, Voxtral Mini 4B Realtime serving on P40, and MinerU2.5 document parsing on P40.
+- On pre-Volta CUDA (`sm_61`) the fork selects the torch `eager` compile backend instead of `inductor` (`CudaPlatformBase._supports_inductor()`), so tensor-parallel (`--tensor-parallel-size 8`) serving starts without `GPUTooOldForTriton`; keep `--enforce-eager` for the validated recipes.
+- Long-context serving on Pascal is memory-bounded: the default `CUDA_PAGED_ATTN` path runs the sm_61-tiled Triton prefix-prefill kernel (48 KiB shared-memory limit) and tiles the remaining torch fallbacks with online softmax, so 256K requests do not grow GPU memory with context length. Prefill is slow on 8x P104-100 (4K ~34 s, 16K ~75 s, 128K ~19 min, 261K ~66 min); see the 256K recipe above.
+- The validated path is vLLM serving plus Qwen3-ASR transcription / realtime transcription on P40, Voxtral Mini 4B Realtime serving on P40, MinerU2.5 document parsing on P40, and 256K-context serving of Qwen3-4B-Instruct-2507 on 8x P104-100.
 - Browser microphone capture still requires `localhost` or `HTTPS`; that is a browser security rule, not a vLLM limitation.
 
 ## About vLLM

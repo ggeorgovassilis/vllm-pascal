@@ -15,7 +15,8 @@ merged upstream.
 | GitHub parent | <https://github.com/uaysk/vllm-pascal> |
 | Upstream | <https://github.com/vllm-project/vllm> |
 | Fork base | `5d6aae457` — upstream vLLM through ~March 2026 |
-| HEAD | `996bfb470` "Add AGENTS.md onboarding guide for agents" |
+| HEAD (`main`) | `f639b496e` "Merge Pascal torch cu126 wheels for sm_61 (#12)" |
+| `#2` branch | `2-sm61-256k-context` at `553ffa3f0` (3 commits on top of `main`: `176e0d040`, `736ba6f39`, `553ffa3f0`); not merged as of 2026-12-31 |
 | Tags | none in this clone (`git describe --tags` fails) |
 
 Five commits by `uaysk` sit on `5d6aae457`, ending at `36e14f2c1`: `148ea5381`
@@ -83,6 +84,23 @@ All changes are in `5d6aae457..36e14f2c1` (44 files, +2846/−149):
 - **Models**: Qwen3, Qwen3-Next, Qwen3.5, Qwen3-ASR-realtime, Whisper-causal adaptations; register `Qwen3_5ForCausalLM`/`Qwen3_5MoeForCausalLM`.
 - **Realtime/speech, bf16 packing, docs**: cumulative re-decode and isolated-chunk paths; `__halves2bfloat162` bf16 packing for CUDA 12.2; README/docs/demo/tests.
 
+Follow-up Pascal work merged into `main` after `36e14f2c1` is in
+`36e14f2c1..f639b496e` (#6–#12: sm_61 shared-memory guards, cu126 torch stack,
+Docker recipe). The unmerged #2 branch `2-sm61-256k-context` (`553ffa3f0`)
+adds:
+
+- **Long-context attention routing and bounded fallbacks**: Pascal
+  `context_attention_fwd` runs the sm_61-tiled Triton `_fwd_kernel` when the
+  48 KiB shared-memory tile fits; remaining torch prefix-prefill/decode
+  fallbacks tile queries/keys with online softmax and gather only touched KV
+  blocks; decode uses custom CUDA paged attention or Triton 2D when it fits;
+  #11 guards preserved.
+- **sm_61 tiled kernel warps**: the Pascal non-alibi `_fwd_kernel` launch uses
+  `num_warps=8` (4 elsewhere) to avoid register spills and local-memory OOM.
+- **Pre-Volta eager compile backend**: `CudaPlatformBase` returns `eager`
+  instead of `inductor` for CC < 7.0 (`simple_compile_backend` and
+  `get_compile_backend()`), fixing `GPUTooOldForTriton` on TP > 1 startup.
+
 New public entry points:
 
 - `AttentionBackendEnum.CUDA_PAGED_ATTN` (backend name `CUDA_PAGED_ATTN`).
@@ -95,8 +113,8 @@ fork. The remaining in-repo documentation is:
 
 | Path | Covers |
 |---|---|
-| [README.md](README.md) | Overview; authoritative validated build/run path (see Pascal notes) |
-| [docker/README.md](docker/README.md) | Supported Pascal Docker build recipe: pinned base images, precompiled extension artifact, build/publish workflow, caching/parallelism timings, optional slim test target, smoke-run notes |
+| [README.md](README.md) | Overview; authoritative validated build/run path (P40 recipes and 8x P104-100 256K-context recipe; see Pascal notes) |
+| [docker/README.md](docker/README.md) | Supported Pascal Docker build recipe: pinned base images, precompiled extension artifact, build/publish workflow, caching/parallelism timings, optional slim test target, smoke-run notes, #2 256K long-context QA note |
 
 ## 6. Build, test, lint and workflow
 
@@ -159,7 +177,12 @@ pytest tests/
 pytest -s -v tests/test_logger.py
 ```
 
-Fork-added test: `tests/v1/logits_processors/test_no_repeat_ngram.py`.
+Fork-added tests:
+
+- `tests/v1/logits_processors/test_no_repeat_ngram.py`
+- `tests/v1/attention/test_pascal_sm61_guards.py` (48 KiB guards)
+- `tests/v1/attention/test_pascal_long_context_attention.py` (#2 long-context routing/fallbacks)
+- `tests/platforms/test_pascal_compile_backend.py` (#2 pre-Volta eager compile backend)
 
 **Benchmark**: `vllm bench serve --backend vllm --model <model> --dataset-name
 sharegpt --dataset-path <path> ...` (subcommands: latency, serve, throughput,
@@ -175,11 +198,14 @@ sweep, startup, mm-processor).
 
 ## 7. Pascal notes
 
-The validated worked example is the README's **Tesla P40 Build And Run** section
-(anchor [`README.md#tesla-p40-build-and-run`](README.md#tesla-p40-build-and-run),
-README lines ~22–310; serve commands in subsections 9–11). The P40 is one
-documented Pascal GPU — check the actual GPU in the live environment rather than
-assuming a P40.
+The validated worked examples are the README's Docker recipes:
+[Build the Docker image](README.md#build-the-docker-image),
+[Run Qwen3-ASR on P40](README.md#run-qwen3-asr-on-p40),
+[Run MinerU2.5 on P40](README.md#run-mineru25-on-p40),
+[Run Voxtral Mini 4B on P40](README.md#run-voxtral-mini-4b-on-p40), and
+[Run a 256K-context model on 8x P104-100](README.md#run-a-256k-context-model-on-8x-p104-100).
+The P40 is one documented Pascal GPU — check the actual GPU in the live
+environment rather than assuming a P40.
 
 **Hardware constraints:**
 
@@ -188,6 +214,19 @@ assuming a P40.
 - No FP8 (needs CC >= 8.9).
 - No FlashAttention/FlashInfer/FlashMLA/QuTLASS/vllm-flash-attn fast paths.
 - V1 attention fallback on CC < 8.0: `CUDA_PAGED_ATTN` → `TRITON_ATTN` (non-MLA), `TRITON_MLA` (MLA).
+
+**Long-context and compile backend (#2):**
+
+- Pre-Volta CUDA uses the torch `eager` compile backend
+  (`CudaPlatformBase._supports_inductor()`); `--enforce-eager` remains part of
+  the validated recipes, and TP > 1 starts on sm_61 with the #2 fix.
+- Long-context attention is memory-bounded: the default `CUDA_PAGED_ATTN` path
+  uses the 8-warp sm_61-tiled Triton prefix-prefill kernel (head 128 fp16:
+  `BLOCK_M=64`, `BLOCK_N=32`, 49,152 B shared) with bounded tiled
+  online-softmax torch fallbacks. Chunked prefill and prefix caching stay
+  enabled by default in V1; 256K serves with flat GPU memory.
+- Prefill on 8x P104-100 is slow: 4K ~34 s, 16K ~75 s, 128K ~19 min, 261K
+  ~66 min; speed tuning is separate work.
 
 **Build/run gotchas:**
 
@@ -207,11 +246,19 @@ assuming a P40.
 
 - [#1](https://github.com/ggeorgovassilis/vllm-pascal/issues/1) sm_61: Triton
   prefix-prefill kernel exceeds 48 KiB shared memory, crashing prefix caching and
-  chunked prefill.
+  chunked prefill — **closed/Done**; fixed on `main` (guards covered by
+  `tests/v1/attention/test_pascal_sm61_guards.py`).
 - [#2](https://github.com/ggeorgovassilis/vllm-pascal/issues/2) sm_61: 256K
   context (`max_model_len=262144`) cannot start on 8x P104-100 — V0 profile_run
-  OOM with chunked prefill disabled.
+  OOM with chunked prefill disabled — **fixed and validated on branch
+  `2-sm61-256k-context` (`553ffa3f0`); pending review/merge as of
+  2026-12-31**. Startup, 297,008-token KV cache (1.13x concurrency),
+  261K-token serving, prefix caching/chunked prefill and `TRITON_ATTN`
+  regressions all validated on real sm_61; see the #2 note in
+  [docker/README.md](docker/README.md) and the README's
+  [256K recipe](README.md#run-a-256k-context-model-on-8x-p104-100).
 
-Both were filed against the old `ghcr.io/sasha0552/vllm:v0.9.0` image (V0 engine
-+ XFormers), **not** this HEAD (which ships only the V1 engine). Neither was
-validated against HEAD.
+Both were originally filed against the old `ghcr.io/sasha0552/vllm:v0.9.0` image
+(V0 engine + XFormers), **not** the V1-only tree at `main`. #1 is resolved in
+`main`; #2 was re-validated against V1 `f639b496e` and fixed on the branch
+above.
