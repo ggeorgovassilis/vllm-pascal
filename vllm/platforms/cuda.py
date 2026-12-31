@@ -141,6 +141,33 @@ class CudaPlatformBase(Platform):
         return [torch.float32]
 
     @classmethod
+    def _supports_inductor(cls) -> bool:
+        """Whether torch.compile(..., backend="inductor") can run.
+
+        Inductor lowers kernels through Triton, whose GPU compiler only
+        supports compute capability >= 7.0. On pre-Volta CUDA devices
+        (e.g. Pascal sm_60/sm_61) the first inductor compile raises
+        ``GPUTooOldForTriton``; this happens for standalone
+        ``@torch.compile`` helpers (such as
+        ``get_masked_input_and_mask`` under tensor parallelism) even when
+        vLLM model compilation is disabled via ``enforce_eager``.
+        """
+        capability = cls.get_device_capability()
+        return capability is None or capability >= DeviceCapability(7, 0)
+
+    @property
+    def simple_compile_backend(self) -> str:
+        # Used for standalone torch.compile-decorated helpers. Fall back to
+        # the eager backend on pre-Volta devices where inductor cannot run.
+        return "inductor" if self._supports_inductor() else "eager"
+
+    @classmethod
+    def get_compile_backend(cls) -> str:
+        # Used for model-level compilation. On pre-Volta devices inductor
+        # cannot generate kernels, so use the eager backend.
+        return "inductor" if cls._supports_inductor() else "eager"
+
+    @classmethod
     def set_device(cls, device: torch.device) -> None:
         """
         Set the device for the current platform.
