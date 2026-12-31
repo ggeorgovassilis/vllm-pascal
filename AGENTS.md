@@ -16,7 +16,7 @@ merged upstream.
 | Upstream | <https://github.com/vllm-project/vllm> |
 | Fork base | `5d6aae457` — upstream vLLM through ~March 2026 |
 | HEAD (`main`) | `f639b496e` "Merge Pascal torch cu126 wheels for sm_61 (#12)" |
-| `#2` branch | `2-sm61-256k-context` at `553ffa3f0` (3 commits on top of `main`: `176e0d040`, `736ba6f39`, `553ffa3f0`); not merged as of 2026-12-31 |
+| `#2` branch | `2-sm61-256k-context` (code commits `176e0d040`, `736ba6f39`, `553ffa3f0` + docs commits starting at `45a70869f` on top of `main`); not merged as of 2026-12-31 |
 | Tags | none in this clone (`git describe --tags` fails) |
 
 Five commits by `uaysk` sit on `5d6aae457`, ending at `36e14f2c1`: `148ea5381`
@@ -86,8 +86,8 @@ All changes are in `5d6aae457..36e14f2c1` (44 files, +2846/−149):
 
 Follow-up Pascal work merged into `main` after `36e14f2c1` is in
 `36e14f2c1..f639b496e` (#6–#12: sm_61 shared-memory guards, cu126 torch stack,
-Docker recipe). The unmerged #2 branch `2-sm61-256k-context` (`553ffa3f0`)
-adds:
+Docker recipe). The unmerged #2 branch `2-sm61-256k-context` (code commits
+through `553ffa3f0`; docs from `45a70869f`) adds:
 
 - **Long-context attention routing and bounded fallbacks**: Pascal
   `context_attention_fwd` runs the sm_61-tiled Triton `_fwd_kernel` when the
@@ -251,8 +251,9 @@ environment rather than assuming a P40.
 - [#2](https://github.com/ggeorgovassilis/vllm-pascal/issues/2) sm_61: 256K
   context (`max_model_len=262144`) cannot start on 8x P104-100 — V0 profile_run
   OOM with chunked prefill disabled — **fixed and validated on branch
-  `2-sm61-256k-context` (`553ffa3f0`); pending review/merge as of
-  2026-12-31**. Startup, 297,008-token KV cache (1.13x concurrency),
+  `2-sm61-256k-context` (code `553ffa3f0`, docs from `45a70869f`); pending
+  review/merge as of 2026-12-31**. Startup, 297,008-token KV cache
+  (1.13x concurrency),
   261K-token serving, prefix caching/chunked prefill and `TRITON_ATTN`
   regressions all validated on real sm_61; see the #2 note in
   [docker/README.md](docker/README.md) and the README's

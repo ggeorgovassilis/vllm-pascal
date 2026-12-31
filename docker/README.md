@@ -511,11 +511,12 @@ evidence:
 Issue #2 was filed against the old V0 image; at `main` `f639b496e` (V1 engine
 only) the remaining blockers were a pre-Volta `torch.compile` failure at TP > 1
 and the quadratic-memory torch SDPA prefix-prefill fallback. Branch
-`2-sm61-256k-context` (commits `176e0d040`, `736ba6f39`, `553ffa3f0`; branch
-head `553ffa3f0`, not merged at time of writing) fixes both and was validated
-on `frankenrig` (8x P104-100 8 GB, CC 6.1) with branch images
-`vllm-pascal:2-sm61-256k` / `vllm-pascal:2-sm61-256k-test` built from
-`553ffa3f0`. The default `vllm-pascal:5-sm61` tag was not modified.
+`2-sm61-256k-context` (code commits `176e0d040`, `736ba6f39`, `553ffa3f0`,
+plus docs commits starting at `45a70869f`; not merged at time of writing)
+fixes both and was validated on `frankenrig` (8x P104-100 8 GB, CC 6.1)
+with branch images
+`vllm-pascal:2-sm61-256k` / `vllm-pascal:2-sm61-256k-test` built from code
+commit `553ffa3f0`. The default `vllm-pascal:5-sm61` tag was not modified.
 
 Code changes:
 
