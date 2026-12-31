@@ -18,19 +18,61 @@ IS_TURING = current_platform.get_device_capability() == (7, 5)
 float8_info = torch.finfo(current_platform.fp8_dtype())
 
 
-def _flatten_paged_key_cache(key_cache: torch.Tensor) -> torch.Tensor:
-    num_blocks, num_kv_heads, head_chunks, block_size, x = key_cache.shape
-    head_size = head_chunks * x
-    return key_cache.permute(0, 3, 1, 2, 4).reshape(
-        num_blocks * block_size, num_kv_heads, head_size
-    )
+# Bounded-memory torch fallback tiling. The torch fallback is only used when
+# the tiled Triton kernels cannot fit the Pascal 48 KiB shared-memory limit
+# (or for ALiBi with large head sizes). Instead of materialising
+# [heads, query_len, seq_len] attention logits (quadratic in sequence length),
+# it tiles both queries and keys and accumulates attention with an online
+# softmax in fp32. The fp32 logits tile is capped at
+# _TORCH_FALLBACK_LOGITS_BUDGET_BYTES regardless of seq_len.
+_TORCH_FALLBACK_QUERY_TILE = 64
+_TORCH_FALLBACK_LOGITS_BUDGET_BYTES = 64 * 1024 * 1024
+_TORCH_FALLBACK_MIN_KEY_TILE = 256
+_TORCH_FALLBACK_MAX_KEY_TILE = 4096
 
 
-def _flatten_paged_value_cache(value_cache: torch.Tensor) -> torch.Tensor:
-    num_blocks, num_kv_heads, head_size, block_size = value_cache.shape
-    return value_cache.permute(0, 3, 1, 2).reshape(
-        num_blocks * block_size, num_kv_heads, head_size
+def _torch_fallback_key_tile(num_query_heads: int) -> int:
+    per_key = 4 * max(1, num_query_heads) * _TORCH_FALLBACK_QUERY_TILE
+    tile = _TORCH_FALLBACK_LOGITS_BUDGET_BYTES // per_key
+    tile = max(_TORCH_FALLBACK_MIN_KEY_TILE, min(_TORCH_FALLBACK_MAX_KEY_TILE, tile))
+    return 1 << (tile.bit_length() - 1)
+
+
+def _gather_paged_kv_range(
+    key_cache: torch.Tensor,
+    value_cache: torch.Tensor,
+    block_table_row: torch.Tensor,
+    start: int,
+    end: int,
+) -> tuple[torch.Tensor, torch.Tensor] | None:
+    """Gather K/V rows for logical positions [start, end) from paged caches.
+
+    Only the touched physical blocks are copied (O(tile) memory); the full
+    paged cache is never flattened/transposed.
+    key_cache: [num_blocks, num_kv_heads, head_chunks, block_size, x]
+    value_cache: [num_blocks, num_kv_heads, head_size, block_size]
+    Returns ([n, num_kv_heads, head_size], [n, num_kv_heads, head_size]).
+    """
+    if end <= start:
+        return None
+    block_size = value_cache.shape[3]
+    first_block = start // block_size
+    last_block = (end - 1) // block_size
+    physical_blocks = block_table_row[first_block : last_block + 1].to(torch.long)
+    num_blocks = physical_blocks.numel()
+    k_blocks = key_cache.index_select(0, physical_blocks)
+    k_flat = k_blocks.permute(0, 3, 1, 2, 4).reshape(
+        num_blocks * block_size,
+        k_blocks.shape[1],
+        key_cache.shape[2] * key_cache.shape[4],
     )
+    v_blocks = value_cache.index_select(0, physical_blocks)
+    v_flat = v_blocks.permute(0, 3, 1, 2).reshape(
+        num_blocks * block_size, v_blocks.shape[1], v_blocks.shape[2]
+    )
+    local_start = start - first_block * block_size
+    local_end = end - first_block * block_size
+    return k_flat[local_start:local_end], v_flat[local_start:local_end]
 
 
 def _run_torch_sdpa_prefix_prefill(
@@ -49,81 +91,134 @@ def _run_torch_sdpa_prefix_prefill(
     skip_decode: bool,
     alibi_slopes: torch.Tensor | None = None,
 ) -> None:
-    flat_k_cache = _flatten_paged_key_cache(k_cache)
-    flat_v_cache = _flatten_paged_value_cache(v_cache)
-    block_size = v_cache.shape[3]
-    enable_gqa = q.shape[1] > k.shape[1]
+    """Bounded-memory torch SDPA fallback for prefix prefill/extend.
+
+    Queries are processed in tiles of _TORCH_FALLBACK_QUERY_TILE and keys in
+    tiles bounded by _TORCH_FALLBACK_LOGITS_BUDGET_BYTES, with an online
+    softmax accumulated in fp32. Peak logits memory is
+    O(heads * query_tile * key_tile) and independent of seq_len; only the
+    touched KV-cache blocks are gathered per key tile.
+    """
+    num_query_heads = q.shape[1]
+    enable_gqa = num_query_heads > k.shape[1]
+    queries_per_kv = num_query_heads // k.shape[1] if enable_gqa else 1
+    neg_inf = float("-inf")
+    key_tile = _torch_fallback_key_tile(num_query_heads)
+    query_tile = _TORCH_FALLBACK_QUERY_TILE
     num_reqs = b_seq_len.shape[0]
-    neg_inf = torch.finfo(q.dtype).min
 
     for req_idx in range(num_reqs):
         start = int(b_start_loc[req_idx].item())
         end = int(b_start_loc[req_idx + 1].item())
         query_len = end - start
 
+        if query_len <= 0:
+            continue
         if skip_decode and query_len == 1:
             continue
 
         seq_len = int(b_seq_len[req_idx].item())
         prefix_len = seq_len - query_len
+        block_row = b_loc[req_idx]
+        head_size = q.shape[-1]
 
-        if prefix_len > 0:
-            logical_positions = torch.arange(
-                prefix_len, device=q.device, dtype=torch.long
-            )
-            logical_blocks = torch.div(
-                logical_positions, block_size, rounding_mode="floor"
-            )
-            offsets = logical_positions.remainder(block_size)
-            physical_blocks = b_loc[req_idx, logical_blocks].to(torch.long)
-            slot_ids = physical_blocks * block_size + offsets
-            prefix_k = flat_k_cache.index_select(0, slot_ids)
-            prefix_v = flat_v_cache.index_select(0, slot_ids)
-            full_k = torch.cat((prefix_k, k[start:end]), dim=0)
-            full_v = torch.cat((prefix_v, v[start:end]), dim=0)
-        else:
-            full_k = k[start:end]
-            full_v = v[start:end]
-
-        q_i = q[start:end].movedim(0, 1).unsqueeze(0)
-        k_i = full_k.movedim(0, 1).unsqueeze(0)
-        v_i = full_v.movedim(0, 1).unsqueeze(0)
-
-        query_positions = prefix_len + torch.arange(
-            query_len, device=q.device
-        ).unsqueeze(1)
-        key_positions = torch.arange(seq_len, device=q.device).unsqueeze(0)
-        allowed = query_positions >= key_positions
-        if sliding_window > 0:
-            allowed &= (query_positions - key_positions) < sliding_window
-
-        if alibi_slopes is None:
-            attn_mask = torch.zeros(
-                (query_len, seq_len), dtype=q.dtype, device=q.device
-            )
-            attn_mask.masked_fill_(~allowed, neg_inf)
-        else:
-            # ALiBi bias: slope[h] * (key_pos - query_pos), shape [H, Q, S].
+        slopes = None
+        if alibi_slopes is not None:
             slopes = alibi_slopes.to(device=q.device, dtype=torch.float32)
-            rel_pos = key_positions.to(torch.float32) - query_positions.to(
-                torch.float32
-            )
-            attn_mask = (slopes[:, None, None] * rel_pos[None, :, :]).to(q.dtype)
-            attn_mask.masked_fill_(~allowed.unsqueeze(0), neg_inf)
 
-        with torch.nn.attention.sdpa_kernel(torch.nn.attention.SDPBackend.MATH):
-            out = torch.nn.functional.scaled_dot_product_attention(
-                q_i,
-                k_i,
-                v_i,
-                attn_mask=attn_mask,
-                dropout_p=0.0,
-                is_causal=False,
-                scale=sm_scale,
-                enable_gqa=enable_gqa,
+        for q_offset in range(0, query_len, query_tile):
+            q_offset_end = min(q_offset + query_tile, query_len)
+            q_block_len = q_offset_end - q_offset
+            q_pos_long = prefix_len + torch.arange(
+                q_offset, q_offset_end, device=q.device, dtype=torch.long
+            )
+            q_pos_f = q_pos_long.to(torch.float32)
+            q_block = (
+                q[start + q_offset : start + q_offset_end]
+                .movedim(0, 1)
+                .to(torch.float32)
             )
 
-        o[start:end].copy_(out.squeeze(0).movedim(1, 0))
+            key_end = min(seq_len, int(q_pos_long[-1].item()) + 1)
+            key_start = 0
+            if sliding_window > 0:
+                key_start = max(0, int(q_pos_long[0].item()) - sliding_window + 1)
+
+            m_i = torch.full(
+                (num_query_heads, q_block_len),
+                neg_inf,
+                dtype=torch.float32,
+                device=q.device,
+            )
+            l_i = torch.zeros_like(m_i)
+            acc = torch.zeros(
+                (num_query_heads, q_block_len, head_size),
+                dtype=torch.float32,
+                device=q.device,
+            )
+
+            for k_start in range(key_start, key_end, key_tile):
+                k_end = min(k_start + key_tile, key_end)
+                parts_k: list[torch.Tensor] = []
+                parts_v: list[torch.Tensor] = []
+                cache_end = min(k_end, prefix_len)
+                if k_start < cache_end:
+                    gathered = _gather_paged_kv_range(
+                        k_cache, v_cache, block_row, k_start, cache_end
+                    )
+                    if gathered is not None:
+                        parts_k.append(gathered[0])
+                        parts_v.append(gathered[1])
+                new_start = max(k_start, prefix_len)
+                if new_start < k_end:
+                    new_lo = start + (new_start - prefix_len)
+                    new_hi = start + (k_end - prefix_len)
+                    parts_k.append(k[new_lo:new_hi])
+                    parts_v.append(v[new_lo:new_hi])
+                if len(parts_k) == 1:
+                    k_tile, v_tile = parts_k[0], parts_v[0]
+                else:
+                    k_tile = torch.cat(parts_k, dim=0)
+                    v_tile = torch.cat(parts_v, dim=0)
+
+                k_f = k_tile.movedim(0, 1).to(torch.float32)
+                v_f = v_tile.movedim(0, 1).to(torch.float32)
+                if enable_gqa:
+                    k_f = k_f.repeat_interleave(queries_per_kv, dim=0)
+                    v_f = v_f.repeat_interleave(queries_per_kv, dim=0)
+
+                k_pos_long = torch.arange(k_start, k_end, device=q.device)
+                k_pos_f = k_pos_long.to(torch.float32)
+                scores = torch.matmul(q_block, k_f.transpose(-1, -2)) * sm_scale
+
+                allowed = q_pos_long[:, None] >= k_pos_long[None, :]
+                if sliding_window > 0:
+                    allowed &= (q_pos_long[:, None] - k_pos_long[None, :]) < (
+                        sliding_window
+                    )
+                if slopes is not None:
+                    rel_pos = k_pos_f[None, :] - q_pos_f[:, None]
+                    scores = scores + slopes[:, None, None] * rel_pos[None, :, :]
+                scores = scores.masked_fill(~allowed.unsqueeze(0), neg_inf)
+
+                m_ij = scores.max(dim=-1).values
+                m_new = torch.maximum(m_i, m_ij)
+                finite = torch.isfinite(m_new)
+                m_safe = torch.where(finite, m_new, torch.zeros_like(m_new))
+                p = torch.exp(scores - m_safe.unsqueeze(-1))
+                alpha = torch.where(
+                    torch.isfinite(m_i),
+                    torch.exp(m_i - m_safe),
+                    torch.zeros_like(m_i),
+                )
+                acc = acc * alpha.unsqueeze(-1) + torch.matmul(p, v_f)
+                l_i = l_i * alpha + p.sum(dim=-1)
+                m_i = torch.where(finite, m_new, m_i)
+
+            out = acc / l_i.unsqueeze(-1).clamp_min(1e-30)
+            o[start + q_offset : start + q_offset_end].copy_(
+                out.movedim(0, 1).to(o.dtype)
+            )
 
 
 # Here's an example autotuner config for this kernel. This config does provide
@@ -791,36 +886,6 @@ def context_attention_fwd(
                 "route to Triton kernels limited to 48 KiB shared memory. Pass "
                 "physical block indices in the block table instead."
             )
-    if (
-        current_platform.is_cuda()
-        and current_platform.has_device_capability(60)
-        and not current_platform.has_device_capability(80)
-        and alibi_slopes is None
-        and sinks is None
-        and "fp8" not in kv_cache_dtype
-        and fp8_out_scale is None
-        and not is_block_table_ptr
-    ):
-        if sm_scale is None:
-            sm_scale = 1.0 / (q.shape[-1] ** 0.5)
-        if sliding_window is None or sliding_window <= 0:
-            sliding_window = 0
-        _run_torch_sdpa_prefix_prefill(
-            q,
-            k,
-            v,
-            o,
-            k_cache,
-            v_cache,
-            b_loc,
-            b_start_loc,
-            b_seq_len,
-            sm_scale=sm_scale,
-            sliding_window=sliding_window,
-            skip_decode=skip_decode,
-        )
-        return
-
     q_dtype_is_f32 = q.dtype is torch.float32
 
     # Turing does have tensor core for float32 multiplication
@@ -1044,6 +1109,24 @@ def context_attention_fwd(
             while BLOCK_M > 1 and _sm61_shared_bytes(BLOCK_M, BLOCK_N) > 49152:
                 BLOCK_M //= 2
             if _sm61_shared_bytes(BLOCK_M, BLOCK_N) > 49152:
+                if sinks is None:
+                    # Head sizes that cannot fit the Triton tiles even at
+                    # BLOCK_M=1 still have the bounded-memory torch fallback.
+                    _run_torch_sdpa_prefix_prefill(
+                        q,
+                        k,
+                        v,
+                        o,
+                        k_cache,
+                        v_cache,
+                        b_loc,
+                        b_start_loc,
+                        b_seq_len,
+                        sm_scale=sm_scale,
+                        sliding_window=sliding_window,
+                        skip_decode=skip_decode,
+                    )
+                    return
                 raise ValueError(
                     f"prefix prefill with head_size {Lk} is not supported on "
                     "Pascal (CC < 8.0): the Triton kernel exceeds the 48 KiB "

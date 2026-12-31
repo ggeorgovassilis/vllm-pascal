@@ -13,12 +13,15 @@ from vllm import _custom_ops as ops
 from vllm.platforms import current_platform
 from vllm.triton_utils import tl, triton
 
-from .prefix_prefill import context_attention_fwd
+from .prefix_prefill import _gather_paged_kv_range, context_attention_fwd
 
 float8_info = torch.finfo(current_platform.fp8_dtype())
 
 # Shared-memory limit per thread block on Pascal (sm_61).
 _PRE_AMPERE_MAX_SHARED_MEMORY_BYTES = 49152
+
+# Key-scan tile for the bounded-memory torch decode fallback.
+_TORCH_DECODE_KEY_TILE = 4096
 
 
 def _paged_attention_2d_shared_memory_bytes(
@@ -52,21 +55,6 @@ def _paged_attention_2d_shared_memory_bytes(
     return shared_bytes
 
 
-def _flatten_paged_key_cache(key_cache: torch.Tensor) -> torch.Tensor:
-    num_blocks, num_kv_heads, head_chunks, block_size, x = key_cache.shape
-    head_size = head_chunks * x
-    return key_cache.permute(0, 3, 1, 2, 4).reshape(
-        num_blocks * block_size, num_kv_heads, head_size
-    )
-
-
-def _flatten_paged_value_cache(value_cache: torch.Tensor) -> torch.Tensor:
-    num_blocks, num_kv_heads, head_size, block_size = value_cache.shape
-    return value_cache.permute(0, 3, 1, 2).reshape(
-        num_blocks * block_size, num_kv_heads, head_size
-    )
-
-
 def _run_torch_paged_decode_fallback(
     query: torch.Tensor,
     output: torch.Tensor,
@@ -79,12 +67,22 @@ def _run_torch_paged_decode_fallback(
     sliding_window: int,
     sm_scale: float,
 ) -> None:
-    flat_k = _flatten_paged_key_cache(key_cache)
-    flat_v = _flatten_paged_value_cache(value_cache)
-    block_size = value_cache.shape[3]
-    neg_inf = torch.finfo(query.dtype).min
+    """Bounded-memory torch paged decode fallback.
+
+    Only used for shapes where neither the custom CUDA paged-attention kernels
+    nor the Triton 2D paged-attention kernel can serve the request. Keys are
+    scanned in tiles with an online softmax in fp32 and only the touched
+    KV-cache blocks are gathered per tile, so memory is O(key_tile) instead of
+    O(seq_len) (the full paged cache is never flattened and no full-seq K/V
+    copies are made).
+    """
+    num_heads = query.shape[1]
+    num_kv_heads = key_cache.shape[1]
+    enable_gqa = num_heads > num_kv_heads
+    queries_per_kv = num_heads // num_kv_heads if enable_gqa else 1
     query_lens = query_start_loc[1:] - query_start_loc[:-1]
-    enable_gqa = query.shape[1] > key_cache.shape[1]
+    key_tile = _TORCH_DECODE_KEY_TILE
+    neg_inf = float("-inf")
 
     for req_idx, query_len in enumerate(query_lens.tolist()):
         if query_len != 1:
@@ -92,38 +90,50 @@ def _run_torch_paged_decode_fallback(
 
         start = int(query_start_loc[req_idx].item())
         seq_len = int(seq_lens[req_idx].item())
-        logical_positions = torch.arange(seq_len, device=query.device, dtype=torch.long)
-        logical_blocks = torch.div(logical_positions, block_size, rounding_mode="floor")
-        offsets = logical_positions.remainder(block_size)
-        physical_blocks = block_table[req_idx, logical_blocks].to(torch.long)
-        slot_ids = physical_blocks * block_size + offsets
-
-        k_i = flat_k.index_select(0, slot_ids)
-        v_i = flat_v.index_select(0, slot_ids)
-        q_i = query[start : start + 1].movedim(0, 1).unsqueeze(0)
-        k_i = k_i.movedim(0, 1).unsqueeze(0)
-        v_i = v_i.movedim(0, 1).unsqueeze(0)
-
-        attn_mask = None
-        if sliding_window > 0:
-            k_positions = torch.arange(seq_len, device=query.device).unsqueeze(0)
-            allowed = (seq_len - 1 - k_positions) < sliding_window
-            attn_mask = torch.zeros((1, seq_len), dtype=query.dtype, device=query.device)
-            attn_mask.masked_fill_(~allowed, neg_inf)
-
-        with torch.nn.attention.sdpa_kernel(torch.nn.attention.SDPBackend.MATH):
-            out = torch.nn.functional.scaled_dot_product_attention(
-                q_i,
-                k_i,
-                v_i,
-                attn_mask=attn_mask,
-                dropout_p=0.0,
-                is_causal=False,
-                scale=sm_scale,
-                enable_gqa=enable_gqa,
+        block_row = block_table[req_idx]
+        q_i = query[start : start + 1].movedim(0, 1).to(torch.float32)
+        m_i = torch.full(
+            (num_heads, 1), neg_inf, dtype=torch.float32, device=query.device
+        )
+        l_i = torch.zeros_like(m_i)
+        acc = torch.zeros(
+            (num_heads, 1, query.shape[2]),
+            dtype=torch.float32,
+            device=query.device,
+        )
+        for k_start in range(0, seq_len, key_tile):
+            k_end = min(k_start + key_tile, seq_len)
+            gathered = _gather_paged_kv_range(
+                key_cache, value_cache, block_row, k_start, k_end
             )
+            if gathered is None:
+                continue
+            k_f = gathered[0].movedim(0, 1).to(torch.float32)
+            v_f = gathered[1].movedim(0, 1).to(torch.float32)
+            if enable_gqa:
+                k_f = k_f.repeat_interleave(queries_per_kv, dim=0)
+                v_f = v_f.repeat_interleave(queries_per_kv, dim=0)
+            scores = torch.matmul(q_i, k_f.transpose(-1, -2)) * sm_scale
+            if sliding_window > 0:
+                k_positions = torch.arange(k_start, k_end, device=query.device)
+                allowed = ((seq_len - 1) - k_positions) < sliding_window
+                scores = scores.masked_fill(~allowed.view(1, 1, -1), neg_inf)
+            m_ij = scores.max(dim=-1).values
+            m_new = torch.maximum(m_i, m_ij)
+            finite = torch.isfinite(m_new)
+            m_safe = torch.where(finite, m_new, torch.zeros_like(m_new))
+            p = torch.exp(scores - m_safe.unsqueeze(-1))
+            alpha = torch.where(
+                torch.isfinite(m_i),
+                torch.exp(m_i - m_safe),
+                torch.zeros_like(m_i),
+            )
+            acc = acc * alpha.unsqueeze(-1) + torch.matmul(p, v_f)
+            l_i = l_i * alpha + p.sum(dim=-1)
+            m_i = torch.where(finite, m_new, m_i)
 
-        output[start : start + 1].copy_(out.squeeze(0).movedim(1, 0))
+        out = acc / l_i.unsqueeze(-1).clamp_min(1e-30)
+        output[start : start + 1].copy_(out.movedim(0, 1).to(output.dtype))
 
 
 @triton.jit
@@ -489,28 +499,6 @@ def chunked_prefill_paged_decode(
 
         key_cache = key_cache.view(target_dtype)
         value_cache = value_cache.view(target_dtype)
-
-    if (
-        current_platform.is_cuda()
-        and current_platform.has_device_capability(60)
-        and not current_platform.has_device_capability(80)
-        and "fp8" not in kv_cache_dtype
-        and alibi_slopes is None
-        and sinks is None
-        and not is_block_table_ptr
-    ):
-        _run_torch_paged_decode_fallback(
-            query=query,
-            output=output,
-            key_cache=key_cache,
-            value_cache=value_cache,
-            block_table=block_table,
-            query_start_loc=query_start_loc,
-            seq_lens=seq_lens,
-            sliding_window=sliding_window,
-            sm_scale=sm_scale,
-        )
-        return
 
     num_queries_per_kv_padded = max(triton.next_power_of_2(num_queries_per_kv), 16)
 
