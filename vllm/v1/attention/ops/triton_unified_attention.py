@@ -858,6 +858,7 @@ def _get_tile_size(
     sliding_window: int,
     element_size: int,
     is_prefill: bool,
+    num_queries_per_kv: int = 1,
 ) -> int:
     """Select tile size with Gemma3-specific optimization.
 
@@ -865,6 +866,48 @@ def _get_tile_size(
     the larger head dimension (128/256). For other models, use
     the default vLLM behavior.
     """
+    # Pascal (CC < 8.0) has a 48 KiB (49,152 B) shared-memory limit per
+    # block. Head sizes that pad above 128 (e.g. Gemma2/Gemma3 head_size
+    # 256) allocate 81,920 B at TILE_SIZE=32 without a sliding window and
+    # 51,200 B with one, both exceeding the limit. TILE_SIZE=16 brings the
+    # largest case down to 49,152 B (33,792 B with a sliding window), so cap
+    # the tile size on Pascal for such head sizes. High GQA ratios also
+    # increase BLOCK_M (16 for <=16 queries per KV head, else
+    # next_power_of_2(num_queries_per_kv)), which increases shared memory in
+    # the same way, so use TILE_SIZE=16 for BLOCK_M > 16 as well.
+    head_size_padded = triton.next_power_of_2(head_size)
+    if (
+        current_platform.is_cuda()
+        and not current_platform.has_device_capability(80)
+    ):
+        if head_size_padded > 256:
+            raise NotImplementedError(
+                "TRITON_ATTN unified_attention on pre-Ampere CUDA devices "
+                "(48 KiB shared-memory limit) supports head_size <= 256; "
+                f"got head_size={head_size}. Use head_size <= 256 or select "
+                "a different attention backend."
+            )
+        block_m = max(16, triton.next_power_of_2(num_queries_per_kv))
+        # Maximum BLOCK_M that fits the 48 KiB shared-memory limit at the
+        # smallest valid TILE_SIZE (16; tl.dot requires K >= 16), measured
+        # offline for sm_61.
+        if head_size_padded > 128:
+            max_block_m = 16
+        elif head_size_padded > 64:
+            max_block_m = 64
+        else:
+            max_block_m = 128
+        if block_m > max_block_m:
+            raise NotImplementedError(
+                "TRITON_ATTN unified_attention on pre-Ampere CUDA devices "
+                f"(48 KiB shared-memory limit) cannot fit head_size={head_size} "
+                f"with {num_queries_per_kv} query heads per KV head "
+                f"(BLOCK_M={block_m}) at TILE_SIZE=16. Select CUDA_PAGED_ATTN "
+                "or use a smaller query-to-KV head ratio."
+            )
+        if head_size_padded > 128 or block_m > 16:
+            return 16
+
     if _is_gemma3_attention(head_size, sliding_window):
         # Gemma3: use 32 for decode (default is 16)
         return 32
@@ -908,6 +951,33 @@ def unified_attention(
 ):
     assert causal, "Only causal attention is supported"
     assert q_descale is None, "Q scales not supported"
+
+    # Pascal/pre-Ampere CUDA devices have a 48 KiB shared-memory limit and no
+    # native FP8 support. FP8 tensors or output quantization cannot compile
+    # for sm_61 (fp8e4nv requires sm_89+); reject them before kernel launch.
+    if (
+        current_platform.is_cuda()
+        and current_platform.has_device_capability(60)
+        and not current_platform.has_device_capability(80)
+    ):
+        fp8_tensors = [
+            name
+            for name, tensor in (("q", q), ("k", k), ("v", v), ("out", out))
+            if str(tensor.dtype).startswith("torch.float8")
+        ]
+        reasons = []
+        if fp8_tensors:
+            reasons.append(f"fp8 tensor(s): {', '.join(fp8_tensors)}")
+        if output_scale is not None:
+            reasons.append("fp8 output quantization (output_scale)")
+        if reasons:
+            raise NotImplementedError(
+                "TRITON_ATTN unified_attention on Pascal/pre-Ampere CUDA "
+                "devices (compute capability 6.x/7.x, 48 KiB shared-memory "
+                f"limit) does not support {'; '.join(reasons)}: FP8 requires "
+                "compute capability >= 8.9 and fp8e4nv cannot compile for "
+                "sm_61. Use a non-fp8 KV cache/attention output."
+            )
 
     if sinks is not None:
         assert sinks.shape[0] == q.shape[1], "Sinks must be num_query_heads size"
@@ -967,12 +1037,14 @@ def unified_attention(
         sliding_window_val,
         q.element_size(),
         is_prefill=True,
+        num_queries_per_kv=num_queries_per_kv,
     )
     TILE_SIZE_DECODE = _get_tile_size(
         head_size,
         sliding_window_val,
         q.element_size(),
         is_prefill=False,
+        num_queries_per_kv=num_queries_per_kv,
     )
 
     # Launch the 2D kernel if

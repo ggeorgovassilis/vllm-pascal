@@ -184,6 +184,24 @@ class CudaPlatformBase(Platform):
         cache_config = vllm_config.cache_config
         if cache_config and cache_config.block_size is None:
             cache_config.block_size = 16
+        # FP8 KV cache requires native FP8 support (compute capability >= 8.9,
+        # matching CudaPlatform.supports_fp8()). On older CUDA devices the
+        # Triton attention kernels either cannot compile the fp8e4nv dtype
+        # (pre-sm_89) or require more than the 48 KiB shared-memory limit
+        # available on Pascal/sm_61. Reject the configuration early instead of
+        # letting it fail later inside a kernel launch.
+        if (
+            cache_config is not None
+            and cache_config.cache_dtype.startswith("fp8")
+            and not cls.supports_fp8()
+        ):
+            capability = cls.get_device_capability()
+            raise ValueError(
+                f"KV cache dtype {cache_config.cache_dtype!r} is not supported "
+                f"on this CUDA device (compute capability {capability}): "
+                "FP8 KV cache requires compute capability >= 8.9. "
+                "Use a non-fp8 KV cache dtype such as 'auto'."
+            )
 
         # TODO(lucas): handle this more gracefully
         # Note: model_config may be None during testing

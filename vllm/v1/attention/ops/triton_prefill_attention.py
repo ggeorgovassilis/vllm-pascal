@@ -32,6 +32,21 @@ from vllm.platforms import current_platform
 from vllm.triton_utils import tl, triton
 from vllm.utils.math_utils import RCP_LN2
 
+# Pre-Ampere GPUs (Pascal sm_6x in particular) expose 48 KiB (49,152 B) of
+# shared memory per thread block. `_fwd_kernel` shared-memory usage grows with
+# BLOCK_M * BLOCK_N * BLOCK_DMODEL, so for sm_61 head sizes whose padded
+# dimension exceeds this limit even the smallest tile does not fit.
+_PRE_AMPERE_MAX_BLOCK_DMODEL = 256
+
+
+def _is_pre_ampere_cuda() -> bool:
+    # Same guard style as the other Pascal fallbacks in this fork.
+    return (
+        current_platform.is_cuda()
+        and current_platform.has_device_capability(60)
+        and not current_platform.has_device_capability(80)
+    )
+
 
 @triton.jit
 def _fwd_kernel(
@@ -177,15 +192,101 @@ def _fwd_kernel(
     )
 
 
-def get_block_size(dtype: torch.dtype) -> int:
+def get_block_size(dtype: torch.dtype, head_dim: int | None = None) -> int:
     if dtype == torch.float32:
-        return 32
+        block_size = 32
     elif current_platform.is_cuda_alike() and current_platform.has_device_capability(
         80
     ):
-        return 128
+        block_size = 128
     else:
-        return 64
+        block_size = 64
+
+    if _is_pre_ampere_cuda() and head_dim is not None:
+        # Keep `_fwd_kernel` within the 48 KiB per-block shared-memory limit
+        # on pre-Ampere GPUs by capping the tile size according to the padded
+        # head dimension (measured sm_61 shared memory stays <= 36 KiB for
+        # fp16/fp32/bf16 at head sizes up to 256).
+        block_dmodel = triton.next_power_of_2(head_dim)
+        if block_dmodel <= 64:
+            max_block_size = 64
+        elif block_dmodel <= 128:
+            max_block_size = 32
+        else:
+            # head_dim > 256 is routed to the SDPA fallback below.
+            max_block_size = 16
+        block_size = min(block_size, max_block_size)
+
+    return block_size
+
+
+def _run_torch_sdpa_fallback(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    o: torch.Tensor,
+    b_start_loc: torch.Tensor,
+    b_seq_len: torch.Tensor,
+    *,
+    sm_scale: float,
+    is_causal: bool,
+    sliding_window_q: int,
+    sliding_window_k: int,
+) -> None:
+    """Torch SDPA fallback for pre-Ampere GPUs.
+
+    Used when the Triton kernel cannot fit in the 48 KiB shared-memory budget
+    (head_size > 256). Mirrors the kernel's semantics: per-request sequences,
+    optional causal masking, bidirectional sliding windows, and GQA.
+    """
+    enable_gqa = q.shape[1] > k.shape[1]
+    has_sliding_window = sliding_window_q > 0 or sliding_window_k > 0
+    neg_inf = torch.finfo(q.dtype).min
+
+    for req_idx in range(b_seq_len.shape[0]):
+        start = int(b_start_loc[req_idx].item())
+        seq_len = int(b_seq_len[req_idx].item())
+        end = start + seq_len
+        if seq_len == 0:
+            continue
+
+        q_i = q[start:end].movedim(0, 1).unsqueeze(0)
+        k_i = k[start:end].movedim(0, 1).unsqueeze(0)
+        v_i = v[start:end].movedim(0, 1).unsqueeze(0)
+
+        if has_sliding_window:
+            pos_q = torch.arange(seq_len, device=q.device).unsqueeze(1)
+            pos_k = torch.arange(seq_len, device=q.device).unsqueeze(0)
+            allowed = torch.ones(
+                (seq_len, seq_len), dtype=torch.bool, device=q.device
+            )
+            if is_causal:
+                allowed &= pos_q >= pos_k
+            if sliding_window_q > 0:
+                allowed &= pos_q - pos_k <= sliding_window_q
+            if sliding_window_k > 0:
+                allowed &= pos_k - pos_q <= sliding_window_k
+            attn_mask = torch.zeros(
+                (seq_len, seq_len), dtype=q.dtype, device=q.device
+            )
+            attn_mask.masked_fill_(~allowed, neg_inf)
+            use_causal = False
+        else:
+            attn_mask = None
+            use_causal = is_causal
+
+        with torch.nn.attention.sdpa_kernel(torch.nn.attention.SDPBackend.MATH):
+            out = torch.nn.functional.scaled_dot_product_attention(
+                q_i,
+                k_i,
+                v_i,
+                attn_mask=attn_mask,
+                dropout_p=0.0,
+                is_causal=use_causal,
+                scale=sm_scale,
+                enable_gqa=enable_gqa,
+            )
+        o[start:end].copy_(out.squeeze(0).movedim(1, 0))
 
 
 def context_attention_fwd(
@@ -207,22 +308,63 @@ def context_attention_fwd(
     b_seq_len: [b]
     out: [b * s, head, head_dim]
     """
-    BLOCK = get_block_size(q.dtype)
+    # Pascal/pre-Ampere CUDA devices have a 48 KiB shared-memory limit and no
+    # native FP8 support. Reject fp8 tensors before kernel selection because
+    # fp8e4nv cannot compile for sm_61 (requires sm_89+).
+    if (
+        current_platform.is_cuda()
+        and current_platform.has_device_capability(60)
+        and not current_platform.has_device_capability(80)
+    ):
+        fp8_tensors = [
+            name
+            for name, tensor in (("q", q), ("k", k), ("v", v), ("out", o))
+            if str(tensor.dtype).startswith("torch.float8")
+        ]
+        if fp8_tensors:
+            raise NotImplementedError(
+                "context_attention_fwd on Pascal/pre-Ampere CUDA devices "
+                "(compute capability 6.x/7.x, 48 KiB shared-memory limit) "
+                f"does not support fp8 tensor(s): {', '.join(fp8_tensors)}: "
+                "FP8 requires compute capability >= 8.9 and fp8e4nv cannot "
+                "compile for sm_61. Use non-fp8 attention tensors."
+            )
 
     Lq, Lk, _ = q.shape[-1], k.shape[-1], v.shape[-1]
 
     sm_scale = 1.0 / (Lq**0.5) if softmax_scale is None else softmax_scale
-    # rescale with 1/ln(2) for triton exp2
-    sm_scale *= RCP_LN2
 
     batch, head = b_seq_len.shape[0], q.shape[1]
     kv_group_num = q.shape[1] // k.shape[1]
 
-    grid = (batch, head, triton.cdiv(max_input_len, BLOCK))
-    num_warps = 4 if Lk <= 64 else 8
-
     sliding_window_q = sliding_window_q if sliding_window_q is not None else 0
     sliding_window_k = sliding_window_k if sliding_window_k is not None else 0
+
+    if (
+        _is_pre_ampere_cuda()
+        and triton.next_power_of_2(Lk) > _PRE_AMPERE_MAX_BLOCK_DMODEL
+    ):
+        _run_torch_sdpa_fallback(
+            q,
+            k,
+            v,
+            o,
+            b_start_loc,
+            b_seq_len,
+            sm_scale=sm_scale,
+            is_causal=is_causal,
+            sliding_window_q=sliding_window_q,
+            sliding_window_k=sliding_window_k,
+        )
+        return
+
+    BLOCK = get_block_size(q.dtype, Lk)
+
+    # rescale with 1/ln(2) for triton exp2
+    sm_scale *= RCP_LN2
+
+    grid = (batch, head, triton.cdiv(max_input_len, BLOCK))
+    num_warps = 4 if Lk <= 64 else 8
 
     _fwd_kernel[grid](
         q,
