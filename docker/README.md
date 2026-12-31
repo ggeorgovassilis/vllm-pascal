@@ -13,15 +13,15 @@ The recipe is split into two pinned base images plus the application image:
 
 | Image | Defined by | Contents |
 |---|---|---|
-| `ghcr.io/ggeorgovassilis/vllm-pascal-build-base:<base-tag>` | [`Dockerfile.pascal-base`](Dockerfile.pascal-base) target `build-base` | CUDA 12.9.1 devel, gcc-12/g++-12, ccache, venv, torch 2.10.0+cu129, build + runtime requirements |
-| `ghcr.io/ggeorgovassilis/vllm-pascal-runtime-base:<base-tag>` | [`Dockerfile.pascal-base`](Dockerfile.pascal-base) target `runtime-base` | CUDA 12.9.1 base, gcc-12/g++-12/python-dev (Triton runtime compiler), venv, torch 2.10.0+cu129, runtime requirements only (no pytest, no build tools) |
+| `ghcr.io/ggeorgovassilis/vllm-pascal-build-base:<base-tag>` | [`Dockerfile.pascal-base`](Dockerfile.pascal-base) target `build-base` | CUDA 12.9.1 devel, gcc-12/g++-12, ccache, venv, torch 2.10.0+cu126, build + runtime requirements |
+| `ghcr.io/ggeorgovassilis/vllm-pascal-runtime-base:<base-tag>` | [`Dockerfile.pascal-base`](Dockerfile.pascal-base) target `runtime-base` | CUDA 12.9.1 base, gcc-12/g++-12/python-dev (Triton runtime compiler), venv, torch 2.10.0+cu126, runtime requirements only (no pytest, no build tools) |
 | `ghcr.io/ggeorgovassilis/vllm-pascal-extension:<native-key>` | [`Dockerfile.precompiled-artifact`](Dockerfile.precompiled-artifact) | precompiled Pascal native-extension wheel + manifest |
 | `vllm-pascal:5-sm61` | [`Dockerfile.pascal`](Dockerfile.pascal) target `runtime` or `runtime-precompiled` | runtime base + small vLLM wheel layer |
 
 `<base-tag>` is the truncated SHA-256 of the base recipe inputs
 (`docker/Dockerfile.pascal-base`, `requirements/build.txt`,
 `requirements/common.txt`, `requirements/cuda.txt`, `pyproject.toml`), currently
-`sha256-27e06c61df1a89ae`. It is computed and checked by
+`sha256-39ad81479a7374f5`. It is computed and checked by
 [`scripts/base_images.py`](scripts/base_images.py), which keeps the defaults in
 `Dockerfile.pascal` and `docker-bake.hcl` in sync. `<native-key>` is the
 truncated SHA-256 of the native build inputs; see
@@ -85,8 +85,15 @@ BuildKit cache mount and the base images turn the install into a
 once-per-pin/requirements-change step; and keeping pip avoids changing
 resolver selection for the many unpinned `>=` dependencies in
 `requirements/common.txt`/`cuda.txt` (validated stack reproducibility). Exact
-pins (`torch==2.10.0+cu129`, `torchvision==0.25.0`, `torchaudio==2.10.0`,
-CUDA 12.9.1, Python 3.12, flashinfer-python 0.6.4, etc.) are unchanged.
+pins (`torch==2.10.0+cu126`, `torchvision==0.25.0`, `torchaudio==2.10.0`,
+CUDA 12.9.1 toolkit, Python 3.12, flashinfer-python 0.6.4, etc.) are
+unchanged. The PyTorch stack comes from the CUDA 12.6 wheel index
+(`https://download.pytorch.org/whl/cu126`) while the CUDA toolkit stays
+12.9.1: `torch 2.10.0+cu126` includes `sm_60`/`sm_61` kernels needed by Pascal,
+whereas the `2.10.0+cu129` wheel only ships `sm_70+` kernels and fails on
+`sm_61` with `CUDA error: no kernel image is available for execution on the
+device`. The 12.9.1 toolkit is only used to compile the fork's `6.1+PTX` vLLM
+extensions.
 
 Helper commands:
 
@@ -207,9 +214,9 @@ If no artifact is available, the source build remains fully supported
 
 | Argument | Default | Notes |
 |---|---|---|
-| `BUILD_BASE_IMAGE` | `ghcr.io/ggeorgovassilis/vllm-pascal-build-base:sha256-27e06c61df1a89ae` | hash-tagged pinned build base |
-| `RUNTIME_BASE_IMAGE` | `ghcr.io/ggeorgovassilis/vllm-pascal-runtime-base:sha256-27e06c61df1a89ae` | hash-tagged pinned runtime base |
-| `CUDA_VERSION` | `12.9.1` | Matches torch `2.10.0+cu129` |
+| `BUILD_BASE_IMAGE` | `ghcr.io/ggeorgovassilis/vllm-pascal-build-base:sha256-39ad81479a7374f5` | hash-tagged pinned build base |
+| `RUNTIME_BASE_IMAGE` | `ghcr.io/ggeorgovassilis/vllm-pascal-runtime-base:sha256-39ad81479a7374f5` | hash-tagged pinned runtime base |
+| `CUDA_VERSION` | `12.9.1` | CUDA toolkit/devel base for compiling `6.1+PTX` extensions; PyTorch wheels come from the cu126 index (`torch 2.10.0+cu126`), which has `sm_60`/`sm_61` kernels |
 | `PYTHON_VERSION` | `3.12` | |
 | `TORCH_VERSION` / `TORCHVISION_VERSION` / `TORCHAUDIO_VERSION` | `2.10.0` / `0.25.0` / `2.10.0` | Matches repo pins |
 | `TORCH_CUDA_ARCH_LIST` | `6.1+PTX` | `sm_61` SASS + `compute_61` PTX only |
@@ -304,6 +311,14 @@ A **cold** application build below means:
 
 Host: `hiphop` (16 CPUs, 62 GiB RAM, Ada RTX 4060, target `6.1+PTX`; no real
 `sm_61` hardware here, validation is compute_61 PTX JIT on Ada).
+
+Note: the timings below were measured during #4/#5 on `hiphop` against the
+previous `sha256-27e06c61df1a89ae` (cu129) base tag. Issue #12 changes only the
+PyTorch wheel index to cu126 (new base tag `sha256-39ad81479a7374f5`, new
+precompiled native key `sha256-4e0c48917aa8f454`); the Dockerfile stages and
+build structure are unchanged, so the cold/incremental behavior is the same,
+but the timings were not re-benchmarked in #12. See the #12 entry in
+[QA notes](#qa-notes) for the rebuild/validation evidence on the new bases.
 
 Baseline (#4 recipe, fresh cold build): **57m47s** (dependency install, cold
 native compile, ~10.9 GB `/opt/venv` copy/export).
@@ -406,6 +421,11 @@ invalidates CUDA ccache entries on the first build after the default change.
 
 ## QA notes
 
+The QA notes below were collected during #4/#5 on the previous
+`sha256-27e06c61df1a89ae` (cu129) base tag. The #12 cu126 base/final-image
+rebuild and real `sm_61` validation are recorded in the #12 note at the end of
+this section.
+
 - `docker build -f docker/Dockerfile.pascal -t vllm-pascal:5-sm61 .` succeeds
   (clean tree; 36.4s with warm cache, 21m17s cold as measured above);
   `docker/scripts/build_pascal.sh` auto-selected the precompiled path (34.6s)
@@ -432,3 +452,56 @@ invalidates CUDA ccache entries on the first build after the default change.
   (25 passed in 16.41s) with `--gpus all`.
 - Residual risk: no real `sm_61` hardware on `hiphop`; validation is via
   `compute_61` PTX JIT on Ada. P40/P104 validation remains pending.
+
+### #12 cu126 torch stack rebuild and real `sm_61` validation
+
+Issue #12 switched the PyTorch wheels from cu129 to cu126 and rebuilt the
+`sha256-39ad81479a7374f5` base images and the native key
+`sha256-4e0c48917aa8f454` on `frankenrig` (8x P104-100, CC 6.1, 4 CPUs) from
+commit `bf7289df1`. The build used host-local cache-mount seeds (pip, ccache,
+FetchContent deps); the committed recipe itself is unchanged. Selected build
+evidence:
+
+- `base_images.py check` passes for
+  `sha256-39ad81479a7374f5`; `precompiled_wheel.py verify` passes for
+  `sha256-4e0c48917aa8f454`; `docker buildx bake -f docker/docker-bake.hcl
+  --print` resolves all targets/tags and the precompiled target's
+  `PRECOMPILED_EXTENSION_IMAGE` / `PRECOMPILED_WHEEL_KEY` to the new key;
+  Dockerfile defaults, `docker/versions.json`, and bake `BASE_TAG` agree
+  (`CUDA_VERSION=12.9.1`, `TORCH_VERSION=2.10.0`,
+  `TORCHVISION_VERSION=0.25.0`, `TORCHAUDIO_VERSION=2.10.0`,
+  `TORCH_CUDA_ARCH_LIST=6.1+PTX`, `MAX_JOBS=16`, `NVCC_THREADS=1`).
+- The extension artifact was built and verified from the seeded ccache
+  (`182/252` ccache hits in the `csrc-build` layer, 47s; build log shows
+  `-gencode;arch=compute_61,code=sm_61;-gencode;arch=compute_61,code=compute_61`
+  and `Pascal CUDA architectures detected (6.1+PTX); skipping FlashMLA,
+  QuTLASS, and vllm-flash-attn external projects.`).
+- `docker/scripts/build_pascal.sh` auto-selected the precompiled path and
+  built `vllm-pascal:5-sm61`; `--test` built `vllm-pascal:5-sm61-test`.
+  A temp Python-only edit + rebuild showed `[csrc-build 8/8] CACHED` (only
+  `wheel`/`runtime` rebuilt), so the Python-only skip path still holds.
+- PyTorch CUDA check on P104 (`sm_61`): `torch 2.10.0+cu126`, CUDA
+  `12.6`, `arch_list` includes `sm_50`/`sm_60`; `torch.ones(8,
+  device="cuda") + 1`, fp16 matmul and softmax all succeed on `(6, 1)`
+  (no `no kernel image`).
+- vLLM serve with the default backend auto-selected `CUDA_PAGED_ATTN`
+  (log: `Using CUDA_PAGED_ATTN attention backend out of potential backends:
+  ['CUDA_PAGED_ATTN', 'TRITON_ATTN']`), with `--dtype half --enforce-eager
+  --max-model-len 8192 --max-num-batched-tokens 512 --enable-prefix-caching
+  --enable-chunked-prefill --enable-prompt-tokens-details`:
+  - `Qwen2.5-0.5B-Instruct` (head64): baseline HTTP 200; 1510-token chunked
+    prefill HTTP 200; exact-repeat/shared-prefix cached tokens `1504`/`1488`;
+    4-way concurrent shared-prefix batch all HTTP 200/non-empty.
+  - `Qwen2.5-3B-Instruct` (head128): same scenarios all HTTP 200 with cached
+    tokens `1504`/`1488` and 4-way concurrency; on the 8 GB P104 it needed
+    `--gpu-memory-utilization 0.95` to leave KV-cache memory after the 5.79
+    GiB model load. No `no kernel image`, `OutOfResources`, `CUDA error`, or
+    `Traceback` appeared in server logs.
+- `vllm-pascal:5-sm61-test` passed `tests/test_logger.py
+  tests/v1/logits_processors/test_no_repeat_ngram.py` (25 passed in 22.26s
+  with `--gpus all`).
+- Residual caveats for #12: the rebuilt cu126 image was validated on real
+  `sm_61` (P104-100); the Ada/`hiphop` `6.1+PTX` smoke was not re-run on the
+  new image (the #4/#5 Ada smoke above used the previous cu129 image), and a
+  native `sm_61` SASS/PTX `cuobjdump` audit of the rebuilt artifact was not
+  repeated.
