@@ -31,6 +31,9 @@ from vllm.v1.attention.ops.chunked_prefill_paged_decode import (
 )
 from vllm.v1.attention.ops.paged_attn import PagedAttention
 from vllm.v1.attention.ops.triton_prefill_attention import context_attention_fwd
+from vllm.v1.attention.ops.triton_reshape_and_cache_flash import (
+    triton_reshape_and_cache_flash,
+)
 from vllm.v1.kv_cache_interface import AttentionSpec
 
 logger = init_logger(__name__)
@@ -590,7 +593,19 @@ class CudaPagedAttentionImpl(AttentionImpl):
         key_cache, value_cache = PagedAttention.split_kv_cache(
             kv_cache, self.num_kv_heads, self.head_size
         )
-        PagedAttention.write_to_paged_cache(
+        # The KV cache may use the hybrid attention/Mamba block-major layout
+        # (see GPUModelRunner._update_hybrid_attention_mamba_layout), where
+        # `split_kv_cache` returns views whose block stride is 2x the packed
+        # block size. `ops.reshape_and_cache` ignores tensor strides and would
+        # write to the wrong blocks for hybrid models; the Triton kernel is
+        # stride-aware (matching the strides used by paged_attention_v1/v2).
+        if self.kv_cache_dtype.startswith("fp8"):
+            key_cache = key_cache.view(self.fp8_dtype)
+            value_cache = value_cache.view(self.fp8_dtype)
+            # triton kernel does not support uint8 kv_cache
+            #  (because some explicit casts (e.g. float8_e4m3fnuz)
+            #   are not supported)
+        triton_reshape_and_cache_flash(
             key,
             value,
             key_cache,
