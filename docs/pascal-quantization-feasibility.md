@@ -1,17 +1,19 @@
 # Pascal (sm_61) quantization and software dequantization feasibility (#15)
 
-Spike report for ticket #15. The local tree is the frozen fork base
-`5d6aae457` plus the fork patches through `main` `e104c7d2e` at the time of
-writing. Upstream PR facts were captured on 2027-01-01 with `gh pr view` and
-`gh pr diff` against `vllm-project/vllm`; checkpoint facts were fetched from the
-Hugging Face API with `curl`. No GPU was used for this report.
+Spike report for ticket #15. The static analysis in this report uses the frozen
+fork base `5d6aae457` plus the fork patches through `main` `e104c7d2e`.
+Upstream PR facts were captured on 2027-01-01 with `gh pr view` and `gh pr diff`
+against `vllm-project/vllm`; checkpoint facts were fetched from the Hugging Face
+API with `curl`. No GPU was used for the static analysis.
 
 Measurements in this document are copied from the #18 report
 ([`docs/pascal-offload-feasibility.md`](pascal-offload-feasibility.md)) or are
 facts read from the named checkpoint files. Everything else is marked
-**(projected)**. The #15 code work (AWQ/WNA16 unlock) is a separate companion
-implementation; its real sm_61 validation is a separate task and is not claimed
-here.
+**(projected)**. The #15 implementation (AWQ/WNA16 unlock, code commit
+`3f3087d1e`) was subsequently built and validated on real frankenrig sm_61
+(8× P104-100, CC 6.1) on 2027-01-01; the implementation and validation
+evidence are recorded in §2.6, and §1.2 separates static analysis from that
+validation.
 
 ## 1. Scope, method and verification base
 
@@ -41,10 +43,14 @@ architectures are absent from this tree (§4.2).
 | **verified (upstream)** | `gh pr view` / `gh pr diff` result for `vllm-project/vllm` on 2027-01-01 |
 | **verified (checkpoint)** | Hugging Face API / file header fetched by `curl` on 2027-01-01 |
 | **measured (#18)** | Copied from `docs/pascal-offload-feasibility.md` (frankenrig P104-100) |
+| **verified (sm_61)** | Executed/measured on real frankenrig P104-100 (CC 6.1) on 2027-01-01 against the #15 branch `3f3087d1e`; see §2.6 |
 | **(projected)** | Arithmetic from the above; not measured on hardware |
 
-No sm_61 execution was performed for this ticket's quantization changes. Any
-throughput number below is explicitly marked **(projected)**.
+No GPU was used for the static analysis (upstream PRs, checkpoint metadata and
+the tree at `e104c7d2e`). The #15 implementation (`3f3087d1e`) was validated on
+real frankenrig sm_61 on 2027-01-01; those results are labelled
+**verified (sm_61)** and collected in §2.6. Any throughput number below for the
+target checkpoints is still explicitly marked **(projected)**.
 
 ### 1.3 Commands used to verify
 
@@ -65,6 +71,11 @@ curl -sSL https://huggingface.co/api/models/mistralai/NemoChonk-Nano-95B-A7B-Pre
 curl -sSL https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/resolve/main/params.json
 curl -sSL https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/resolve/main/consolidated.safetensors.index.json
 ```
+
+The #15 implementation and its validation (§2.6) were built and run on
+frankenrig on 2027-01-01; the source checkout, validation logs and models are
+under `/home/george/v15-src`, `/home/george/v15-validation/` and
+`/home/george/v15-models` (not committed). They are listed in §2.6.3 and §7.
 
 ## 2. Quantization capability landscape in this tree
 
@@ -87,14 +98,19 @@ hazard in §2.6.
 
 ### 2.2 Config-level capability floors (verified local)
 
+The table records the floors read from the static base tree (`e104c7d2e`), as
+cited. On the #15 implementation branch (`3f3087d1e`) `AWQConfig` and
+`CompressedTensorsConfig` are lowered to 60 and AWQ-backed MoE is explicitly
+rejected below 75; see §2.6.
+
 | Quantization method (config class) | `get_min_capability()` | Citation |
 |---|---:|---|
-| `awq` (`AWQConfig`) | 75 | `vllm/model_executor/layers/quantization/awq.py:72-75` |
+| `awq` (`AWQConfig`) | 75 (60 on the #15 branch, §2.6) | `vllm/model_executor/layers/quantization/awq.py:72-75` |
 | `awq_marlin` (`AWQMarlinConfig`) | 75 | `awq_marlin.py:122-124` |
 | `gptq` (`GPTQConfig`) | 60 (fork-lowered) | `gptq.py:133-136` |
 | `gptq_marlin` (`GPTQMarlinConfig`) | 75 | `gptq_marlin.py:182-184` |
-| `compressed-tensors` (`CompressedTensorsConfig`) | 70 | `compressed_tensors/compressed_tensors.py:115-117` |
-| `moe_wna16` (`MoeWNA16Config`) | 60 (GPTQ-backed; AWQ-backed rejected in `__init__`) | `moe_wna16.py:96-100` |
+| `compressed-tensors` (`CompressedTensorsConfig`) | 70 (60 on the #15 branch, §2.6) | `compressed_tensors/compressed_tensors.py:115-117` |
+| `moe_wna16` (`MoeWNA16Config`) | 60 (GPTQ-backed; AWQ-backed rejected below 75 on the #15 branch, §2.6) | `moe_wna16.py:96-100` |
 | `fp8` (`Fp8Config`) | 75 | `fp8.py:147-149` |
 | `mxfp4` (`Mxfp4Config`, BF16-only act dtypes) | 80 | `mxfp4.py:196-198`, `:204-206` |
 | `modelopt` (`ModelOptFp8Config`) | 89 | `modelopt.py:396-398` |
@@ -136,6 +152,10 @@ The per-scheme check is enforced in `CompressedTensorsConfig.get_scheme`
 (`compressed_tensors.py:329-362`). The scheme is selected in
 `_get_scheme_from_parts` (`compressed_tensors.py:582-680`): WNA16 at
 `:609-618`, W8A8 FP8 with fallback to W8A16 FP8 at `:629-654`.
+On the #15 branch this dense check is kept, and equivalent per-scheme minima
+are also enforced on every `CompressedTensorsMoEMethod.get_moe_method` return
+and on FP8 KV-cache schemes in
+`CompressedTensorsKVCacheMethod.validate_kv_cache_scheme` (§2.6).
 
 Mixed-precision linear kernels (`vllm/model_executor/kernels/linear/`):
 
@@ -172,6 +192,9 @@ Marlin is capability-gated globally:
 | Runtime pins | `torch == 2.10.0` (`pyproject.toml:9`; Docker base `torch==2.10.0+cu126` at `docker/Dockerfile.pascal-base:28`), `transformers >= 4.56.0, < 5` (`requirements/common.txt:10`) |
 
 ### 2.5 What actually runs on sm_61 today
+
+This subsection describes the static base tree (`e104c7d2e`); the implemented
+#15 branch state and real-sm_61 results are in §2.6.
 
 - **GPTQ dense (min 60) and the Exllama W4A16/W8A16 dense fallback** are the
   only quantized dense families whose config and kernel floors are at or below
@@ -226,46 +249,129 @@ Marlin is capability-gated globally:
   (`docs/pascal-offload-feasibility.md:202-203`), so the WNA16 Triton variant is
   plausible but unverified.
 
-### 2.6 Planned #15 unlock and current-tree hazards
+### 2.6 #15 implementation, resolved hazards and sm_61 validation
 
-The ticket's companion implementation in #15 plans to lower
-`AWQConfig.get_min_capability()` to 60, route CC < 7.5 decode through
-`ops.awq_dequantize + torch.matmul`, adapt the CUDA AWQ path for Pascal, and
-lower `CompressedTensorsConfig.get_min_capability()` to 60 while keeping
-per-scheme enforcement intact. This report does not validate that code. Two
-current-tree hazards should be handled by that implementation and verified on
-real sm_61:
+#### 2.6.1 Implemented changes (branch `15-pascal-quantization`)
 
-1. **AWQ dequantize is guarded too.** The dequant helper used by
-   `awq_dequantize` (`csrc/quantization/awq/gemm_kernels.cu:351-406`, launch at
-   `:413-460`) calls `dequantize_s4_to_fp16x2`, which asserts false below
-   `__CUDA_ARCH__ 750` (`csrc/quantization/awq/dequantize.cuh:17-20`). Routing
-   decode to `ops.awq_dequantize` alone is therefore insufficient unless that
-   guard is also adapted. The ticket text only names the GEMM guard.
-2. **AWQ-MoE has no Pascal fallback after the AWQ floor is lowered.** For
-   `FusedMoE`, `AWQConfig.get_quant_method` calls
-   `check_moe_marlin_supports_layer` (`awq.py:107-140`), which checks only
-   shapes (`marlin_utils.py:230-246`), then constructs an `AWQMarlinConfig`.
-   `AWQMarlinConfig.__init__` calls `verify_marlin_supported`
-   (`awq_marlin.py:72-105`), which consults
-   `query_marlin_supported_quant_types` (`marlin_utils.py:55-56`, `:153-159`)
-   and raises `ValueError` below CC 7.5, so lowering the AWQ floor does **not**
-   silently execute Marlin on sm_61; it makes Marlin-compatible AWQ MoE layers
-   fail at load instead of falling back. `AWQMarlinMoEMethod` and its
-   `fused_marlin_moe` apply (`awq_marlin.py:199-218`, `:761-785`) are only
-   reachable if that constructor check is bypassed. If the shape checks fail,
-   `AWQConfig` falls back to `MoeWNA16Config` (`awq.py:113-128`), whose
-   `__init__` AWQ capability check passes once the AWQ floor is 60
-   (`moe_wna16.py:63-78`) and whose apply is the Triton WNA16 path
-   (`moe_wna16.py:367-392`) -- unverified on sm_61. The companion change should
-   add an explicit CC guard and route AWQ MoE to a tested path or a clear
-   rejection.
+The #15 implementation is code commit `3f3087d1e` plus report commit
+`cbfb4d9b0` on top of `main` `e104c7d2e`; it is not merged into `main`.
 
-For compressed-tensors, keeping the scheme check (`compressed_tensors.py:755-760`)
-means lowering only the config floor from 70 to 60 still rejects W8A8 FP8
-(min 89), W8A16 FP8 (min 75), MXFP4 (min 80), NVFP4 (min 75/75) and W4A8 FP8
-(min 90), while allowing WNA16 (min 60). Dense WNA16 then reaches Exllama;
-WNA16 MoE reaches the unverified Triton WNA16 path above.
+- **AWQ dense:** `AWQConfig.get_min_capability()` is lowered 75 → 60
+  (`awq.py:74-79`). `AWQLinearMethod.apply()` routes batches on CC < 7.5 (and
+  when the device capability is unknown) through
+  `ops.awq_dequantize + torch.matmul`, keeping `ops.awq_gemm` for CC >= 7.5
+  small batches (`awq.py:286-300`).
+- **AWQ CUDA kernels:** `csrc/quantization/awq/gemm_kernels.cu` backports the
+  16-byte `uint4` output store in `dequantize_weights` from
+  `vllm-project/vllm#63590` (AWQ kernel part only). `dequantize_s4_to_fp16x2`
+  in `csrc/quantization/awq/dequantize.cuh` changes its guard from
+  `__CUDA_ARCH__ < 750` to `< 530` (`lop3.b32` is sm_50+, `f16x2` arithmetic
+  sm_53+; Pascal sm_61 is native). The Turing+
+  `gemm_forward_4bit_cuda_m16nXk32` keeps its `< 750` guard.
+- **AWQ-backed MoE rejected below CC 75:** both `AWQConfig.get_quant_method`
+  (FusedMoE) and `MoeWNA16Config.__init__` / `is_moe_wna16_compatible` gate on
+  `AWQMarlinConfig.get_min_capability()` (75) rather than the lowered dense AWQ
+  floor, so lowering the dense floor does not enable Marlin-only/unverified MoE
+  paths. On sm_61 this raises an explicit `ValueError` (min 75, current 61)
+  (`awq.py:113-130`, `moe_wna16.py:66-88`, `:155-170`). GPTQ-backed
+  `moe_wna16` remains at 60.
+- **compressed-tensors:** `CompressedTensorsConfig.get_min_capability()` is
+  lowered 70 → 60 with per-scheme minima enforced on dense `get_scheme()` and
+  on every `CompressedTensorsMoEMethod.get_moe_method()` return: WNA16 60
+  (non-Marlin `CompressedTensorsWNA16MoEMethod` selected on sm_61), Marlin
+  WNA16 75, W4A4 MXFP4 80, W4A4 NVFP4 75, W8A8 FP8 89, W8A8 INT8 75, W4A8 FP8
+  90 (exact-90). `CompressedTensorsKVCacheMethod.validate_kv_cache_scheme`
+  gates FP8 KV cache at 89. Dense W4A8-FP8 classification now distinguishes
+  FP8 activations and raises an explicit exact-90 capability error off sm_90
+  (`compressed_tensors.py:116-121`, `:601-614`, `:946-961`;
+  `compressed_tensors_moe.py:129-284`).
+- **Tests:** `tests/kernels/quantization/test_awq.py` adds the `#63590`
+  dequantize parity test and an sm_61 `AWQLinearMethod` routing test;
+  `tests/model_executor/test_pascal_quantization_gating.py` (441 lines) adds
+  pure-Python capability/routing/MoE gating tests.
+
+#### 2.6.2 Resolved hazards
+
+Both hazards called out in the earlier draft are resolved in `3f3087d1e`:
+
+1. **AWQ dequantize guard:** `dequantize_s4_to_fp16x2` now only rejects below
+   sm_53, so `ops.awq_dequantize` builds and runs on Pascal sm_61; the
+   dequantize parity test matches the torch reference exactly (`atol=rtol=0`)
+   on real P104-100.
+2. **AWQ-MoE after lowering the AWQ floor:** AWQ-backed MoE layers below CC 75
+   fail explicitly at config/MoE construction with a clear `ValueError` instead
+   of reaching the Marlin-only path or falling through silently; GPTQ-backed
+   `moe_wna16` is unchanged.
+
+Compressed-tensors keeps the dense per-scheme check and now also enforces the
+per-scheme floor on MoE method selection and FP8 KV cache, so lowering the
+config floor to 60 does not enable W8A8 FP8 (89), W4A8 FP8 (90), MXFP4 (80),
+NVFP4 (75) or WNA16-Marlin (75) on sm_61; only non-Marlin WNA16 (60) is
+reachable.
+
+#### 2.6.3 Real sm_61 validation (frankenrig, 2027-01-01)
+
+All results in this subsection are **verified (sm_61)**.
+
+Validated on frankenrig (8× P104-100, CC 6.1) from `/home/george/v15-src` at
+`cbfb4d9b0`; artifacts in `/home/george/v15-validation/`, models in
+`/home/george/v15-models/`.
+
+- **Build and images:** native key `sha256-c2b96af3f3190fed` (the `main` key
+  was `sha256-4e0c48917aa8f454`); precompiled extension image
+  `ghcr.io/ggeorgovassilis/vllm-pascal-extension:sha256-c2b96af3f3190fed`
+  (ID `sha256:05266864124e...`); test image `vllm-pascal:15-sm61-test` =
+  `sha256:2c70924cf4f64d56fcb10f74a3911f9ad99df5036aafc45074efb7a3034e8c49`,
+  installed vllm `0.1.dev14640+gcbfb4d9b0.d20270101`, torch `2.10.0+cu126`,
+  CUDA 12.6. The canonical `vllm-pascal:5-sm61` (`d528e73d08cd`) and
+  `5-sm61-test` (`48bb923bd24c`) images were left untouched.
+- **Tests:**
+  - `pytest -q tests/model_executor/test_pascal_quantization_gating.py` →
+    **42 passed, 0 skipped** (including
+    `test_wna16_dense_selects_exllama_on_sm61`).
+  - `pytest -q tests/kernels/quantization/test_awq.py` → **18 passed,
+    1 skipped** (skipped only upstream `test_awq_gemm_opcheck`; all 16
+    `test_awq_dequantize` parity params were exact at `atol=rtol=0`, opcheck
+    passed, `test_awq_linear_method_decode_uses_dequantize_on_sm61` passed on
+    real P104-100).
+- **Real-platform checks (no monkeypatch):** `get_device_capability() = (6,1)`;
+  AWQ config min cap 60; compressed-tensors config min cap 60; AWQ-backed MoE
+  rejected with a clear `ValueError` (min 75, current 61);
+  `choose_mp_linear_kernel` (real and `compute_capability=61`) returns
+  `ExllamaLinearKernel`; MoE selection on real sm_61 returns
+  `CompressedTensorsWNA16MoEMethod` (non-Marlin); dense WNA16 returns
+  `CompressedTensorsWNA16`.
+- **E2E TP=1** (`--dtype half --enforce-eager --max-model-len 512
+  --gpu-memory-utilization 0.75`, default `CUDA_PAGED_ATTN`, no
+  `TRITON_ATTN` override, HF offline):
+  - AWQ dense `Qwen/Qwen2.5-0.5B-Instruct-AWQ`: `quantization=awq`, model
+    load 0.43 GiB, KV cache 4.08 GiB / 356,432 tokens, total engine load
+    37.86 s, generate 0.68 s for 8 greedy tokens, output
+    `' Paris. The capital of the United States'` (greedy 8 tokens from "The
+    capital of France is"). A first harness run failed only because the
+    validation script lacked an `if __name__ == "__main__"` multiprocessing
+    guard; that is not a vLLM issue.
+  - compressed-tensors WNA16 dense
+    `nm-testing/tinyllama-oneshot-w4a16-group128-v2`: log
+    `Using ExllamaLinearKernel for CompressedTensorsWNA16`,
+    `quantization=compressed-tensors`, model load 0.74 GiB, KV cache
+    4.81 GiB / 229,424 tokens, total engine load 179.58 s (profile/create kv
+    cache/warmup model 143.86 s), generate 5.30 s for 8 greedy tokens, output
+    `' Paris. The capital of France is Paris'`.
+- **Performance note:** Exllama WNA16 warmup is slow on P104-100 (143.86 s for
+  TinyLlama-1.1B TP=1) but functional; this is an honest observation, not a
+  failure.
+- **MoE WNA16 caveat:** only selection was verified on real sm_61 (non-Marlin
+  `CompressedTensorsWNA16MoEMethod`); no E2E MoE checkpoint was run, because no
+  small compressed-tensors W4A16 MoE checkpoint fits one 8 GB P104-100
+  (candidate checkpoints are 8.3–16.7 GB and need TP >= 2). MoE WNA16 E2E
+  remains **unverified**.
+- **Artifacts:** `/home/george/v15-validation/` (`precompiled-build.log`,
+  `test-image-build.log`, `smoke.log`, `gating-test.log`, `test-awq.log`,
+  `real-platform-check.log`, `real-moe-check.log`, `e2e-awq.log`,
+  `e2e-wna16.log`); source checkout `/home/george/v15-src` at `cbfb4d9b0`;
+  models `/home/george/v15-models`. These artifacts are not committed to the
+  repo.
 
 ## 3. Upstream PR evaluation
 
@@ -584,7 +690,7 @@ Feasibility by format/path:
 | Dequantize all FP8 to FP16 at load | 113.65 GB (or up to 120.31 GB): larger than 59 GB VRAM and larger than the 62 GiB host (~66 GB), so it cannot be resident in either tier; SATA streaming is a no-go on frankenrig (#18 §5). | **No-go** |
 | Keep FP8 resident, dequant on the fly per GEMM | Body 39.68 GB resident (PLE 20.48 GB in host RAM). Weight read per token ~1.0 GB FP8 experts + ~1 GB BF16 lm_head at TP=1; VRAM read floor ~8–9 ms at the recorded 285 GB/s. Dequant writes 2× temporaries; FP16 GEMM/attention on P104 is the dominant cost (measured resident Qwen2.5-3B fp16 TP=1 TPOT 58 ms in #18 §4.2, and TP=8 does not speed a single stream, #18 §4.4). Projection: tens to >100 ms/token before kernel tuning; **no throughput claim** without sm_61 measurement. | **Viable memory-wise; prototype-first** |
 | Offload the FP8 body to host | Active host traffic ~1.0 GB FP8 experts + other active weights per token; #18 measured 1.1–1.2 s/GiB/token at TP=1 (≈1.1 s/token for 1 GiB) and TP=8 pinned aggregate ~5 GB/s (≈0.2–0.5 s/token for 1–2.5 GB). Fallback/capacity-only. | **No-go for speed**; only as a capacity extension |
-| Online requant to INT4 W4A16 | Experts 33.02→~16.5 GB; total ~43.65 GB with PLE, or ~23.17 GB with PLE host-offloaded; fits VRAM comfortably. No in-tree block-FP8→int4 requant path; #68150 is ROCm-only MoE and not portable; dense W4A16 could use Exllama after the #15 unlock; MoE W4A16 on sm_61 is unverified. | **Evaluate later** (memory best, most new code) |
+| Online requant to INT4 W4A16 | Experts 33.02→~16.5 GB; total ~43.65 GB with PLE, or ~23.17 GB with PLE host-offloaded; fits VRAM comfortably. No in-tree block-FP8→int4 requant path; #68150 is ROCm-only MoE and not portable; dense W4A16 can use Exllama with the #15 branch (dense WNA16 validated on sm_61, §2.6); MoE W4A16 on sm_61 is unverified. | **Evaluate later** (memory best, most new code) |
 
 PLE note: 20.48 GB pinned host memory fits the #18 safe pinned budget (≤~25 GB)
 only without prefetch amplification; it leaves little headroom on the 62 GiB
@@ -693,17 +799,19 @@ Recommended follow-up tickets (feeding #13/#19, not implemented here):
 4. **If memory forces INT4 for Qwen4:** a minimal block-FP8→INT4 group-32
    torch requantizer (reference #68150's quantizer math) + a Pascal W4A16
    kernel (Exllama dense, and a tested MoE fallback); do not port #68150 as-is.
-5. **#15 code follow-ups:** remove/adapt the `dequantize.cuh` `< 750` guard for
-   AWQ dequantize; add an explicit AWQ-MoE capability guard or tested fallback so lowering the
-   AWQ floor does not leave AWQ MoE failing at the Marlin constructor check;
-   validate WNA16 MoE separately (Triton fallback vs no-go).
+5. **#15 follow-ups:** the `dequantize.cuh` sm_53 guard and the explicit
+   AWQ-MoE capability guard are implemented and validated in `3f3087d1e`
+   (§2.6); WNA16 MoE selection is verified on sm_61 but E2E MoE remains
+   unvalidated. Validate WNA16 MoE E2E when a fitting checkpoint/TP setup is
+   available.
 
 ## 5. Prototype assessment
 
-No code is implemented in this task. The prototypes below are scoped so they
-can be validated on `frankenrig` (8× P104-100, real sm_61) with a test image
-built from the #15 branch; the frankenrig `vllm-pascal:5-sm61` image must be
-rebuilt from the branch/`main` as documented in #18, not reused if stale.
+The prototypes below are not implemented in this report; the #15 AWQ/WNA16
+unlock is separate and recorded in §2.6. The prototypes are scoped so they can
+be validated on `frankenrig` (8× P104-100, real sm_61) with a test image built
+from the #15 branch; the frankenrig `vllm-pascal:5-sm61` image must be rebuilt
+from the branch/`main` as documented in #18, not reused if stale.
 
 ### 5.1 P1 — software block-FP8→FP16 linear and routed-expert path (Qwen4 FP8)
 
@@ -776,7 +884,7 @@ rebuilt from the branch/`main` as documented in #18, not reused if stale.
 - Only pursue if P1/P2 residency or speed forces W4A16. Reuse the plain-torch
   int4 group-32 quantizer idea from #68150 (not its ROCm AITER path), produce
   GPTQ/compressed-tensors-compatible packed weights, and run through Exllama
-  (dense, after #15 unlock) or a validated W4A16 MoE kernel. The upstream
+  (dense, via the #15 Exllama path) or a validated W4A16 MoE kernel. The upstream
   online framework (`online/`, `--quantization-config`, `RoutedExperts`) is
   absent and its port is not justified for this spike. Effort large; risk high.
 
@@ -802,11 +910,11 @@ rebuilt from the branch/`main` as documented in #18, not reused if stale.
 
 | Area | Gap (verified) | Impact | Recommendation / owner |
 |---|---|---|---|
-| AWQ dense | config floor 75 (`awq.py:72-75`); GEMM and dequant both `assert(false)` < 750 (`gemm_kernels.cu:29-30`, `dequantize.cuh:17-20`); decode `< 256` uses GEMM (`awq.py:268-278`) | AWQ unusable on sm_61 | #15 implementation: lower floor, route CC < 7.5 to dequant+matmul, **also adapt `dequantize.cuh` guard**; real sm_61 validation |
-| AWQ MoE | lowering AWQ floor still makes Marlin-compatible `FusedMoE` layers build `AWQMarlinConfig`, whose `verify_marlin_supported` raises on CC 6.1 (`awq.py:107-140`, `awq_marlin.py:72-105`); shape-unsupported layers fall to `MoeWNA16Config` and the unverified Triton WNA16 path (`moe_wna16.py:63-78`, `:367-392`) | AWQ MoE load failure or unverified kernel on Pascal | #15 implementation: explicit MoE capability guard / tested fallback |
-| compressed-tensors WNA16 | config floor 70 (`compressed_tensors.py:115-117`) blocks scheme floor 60 (`compressed_tensors_wNa16.py:78-82`) | WNA16 dense unreachable today | #15 implementation: lower config floor, keep per-scheme check; validate scheme rejections |
-| WNA16 MoE on sm_61 | `should_moe_wna16_use_cuda` needs CC ≥ 7.0 (`fused_moe.py:1215-1224`); falls to Triton WNA16 (`fused_moe.py:869-900`); `TritonWNA16Experts` only LoRA and raises `_supports_*` (`fused_moe.py:2181-2220`, `compressed_tensors_moe.py:1853-1863`) | MoE WNA16 unproven/possibly broken | Separate validation task; do not claim WNA16 MoE until tested on real sm_61 |
-| FP8 dense | config floor 75 (`fp8.py:147-149`); `supports_fp8()` CC ≥ 8.9 (`cuda.py:538-541`); block-FP8 uses `W8A8BlockFp8LinearOp`/Marlin (`fp8.py:446-510`); W8A16Fp8 scheme floor 75 + Marlin (`compressed_tensors_w8a16_fp8.py:48-51`, `:133-149`); torch dequant pattern is BF16/per-tensor only (`fp8.py:454-482`) | Qwen4 FP8 needs new software block-FP8→FP16 path | Follow-up ticket (P1) feeding #13/#19; prototype after model port |
+| AWQ dense | static base: config floor 75 (`awq.py:72-75`); GEMM and dequant both `assert(false)` < 750 (`gemm_kernels.cu:29-30`, `dequantize.cuh:17-20`); decode `< 256` uses GEMM (`awq.py:268-278`) | **resolved on the #15 branch** (`3f3087d1e`); validated on real sm_61 (§2.6) | Implemented: floor 60, CC < 7.5 routes decode through `awq_dequantize + torch.matmul`, `dequantize.cuh` guard < 530, `#63590` uint4 store; e2e AWQ dense works on P104-100 |
+| AWQ MoE | static base: lowering the AWQ floor makes Marlin-compatible `FusedMoE` layers build `AWQMarlinConfig`, whose `verify_marlin_supported` raises on CC 6.1 (`awq.py:107-140`, `awq_marlin.py:72-105`); shape-unsupported layers fall to `MoeWNA16Config` and the unverified Triton WNA16 path (`moe_wna16.py:63-78`, `:367-392`) | **resolved on the #15 branch**: explicit `ValueError` below CC 75; no silent Marlin/unverified fallback | Implemented in `3f3087d1e`: gate on `AWQMarlinConfig.get_min_capability()` (75) in `AWQConfig` and `MoeWNA16Config`; rejection verified on real sm_61 |
+| compressed-tensors WNA16 | static base: config floor 70 (`compressed_tensors.py:115-117`) blocked scheme floor 60 (`compressed_tensors_wNa16.py:78-82`) | **resolved on the #15 branch**: config floor 60 with per-scheme enforcement; dense WNA16 via Exllama validated e2e on sm_61 (§2.6) | Implemented in `3f3087d1e`: per-scheme minima enforced on dense and every MoE method return, FP8 KV cache gated at 89; W4A8-FP8 off-sm90 error path is unit-tested only |
+| WNA16 MoE on sm_61 | `should_moe_wna16_use_cuda` needs CC ≥ 7.0 (`fused_moe.py:1215-1224`); falls to Triton WNA16 (`fused_moe.py:869-900`); `TritonWNA16Experts` only LoRA and raises `_supports_*` (`fused_moe.py:2181-2220`, `compressed_tensors_moe.py:1853-1863`) | on the #15 branch, selection picks non-Marlin `CompressedTensorsWNA16MoEMethod` on sm_61; **E2E unverified** | Selection verified on real sm_61 (§2.6.3); keep MoE WNA16 E2E unclaimed until validated with a fitting checkpoint/TP setup |
+| FP8 dense | config floor 75 (`fp8.py:147-149`); `supports_fp8()` CC ≥ 8.9 (`cuda.py:538-541`); block-FP8 uses `W8A8BlockFp8LinearOp`/Marlin (`fp8.py:446-510`); W8A16Fp8 scheme floor 75 + Marlin (`compressed_tensors_w8a16_fp8.py:48-51`, `:133-149`); torch dequant pattern is BF16/per-tensor only (`fp8.py:454-482`) | Qwen4 FP8 needs new software block-FP8→FP16 path | Follow-up ticket (P1) feeding #13/#19; prototype after model port. On the #15 branch dense W4A8-FP8 raises an explicit exact-90 error off sm_90 (unit-tested only) |
 | MXFP4 / NemoChonk | config floor 80 + BF16-only (`mxfp4.py:196-206`); backend MARLIN on CC 6.1 (`mxfp4.py:157-170`); no `EMULATION` backend / `OCP_MXQuantizationEmulationTritonExperts`; dequant needs `amd-quark` (`mxfp4_utils.py:127-139`); 63.28 GB > 59–62 GB VRAM; experts ~49.6 GB > safe pinned host | NemoChonk no-go today | Follow-up ticket (P2) after #19; pure-torch MXFP4 dequant + routed-only MoE + narrow offload |
 | Online requant PRs | `online/`, `vllm/config/quantization.py`, `RoutedExperts`, `oracle/mxfp4.py`, `oracle/int_wna16.py`, `dequantize_fp8_moe_weights`, `dequantize_nvfp4_moe_weights` absent; #68150 ROCm-only | #60276/#68171/#68150 not cherry-pickable | Do not port wholesale; reuse patterns (§3.2) |
 | Fast Start / preload | `is_weights_pre_processed`, `preload` CLI, `marlin_make_empty` absent | #68328 no-go | Skip |
@@ -814,13 +922,17 @@ rebuilt from the branch/`main` as documented in #18, not reused if stale.
 | Model support | Qwen4 and NemoChonk architectures absent (`registry.py:160-161`, `:193-194`, `:501-506`; grep negative); transformers pin `<5` (`requirements/common.txt:10`); NemoChonk has no `config.json` (404) and uses `params.json` | Both targets need #19 porting; quant path assessment is conditional | #19 |
 | FP8 KV cache | fork rejects FP8 KV cache below CC 8.9 (`platforms/cuda.py:213-231`); NemoChonk `params.json` has `fp8_kv_cache=true`, `fp8_indexer=true` | NemoChonk port must disable/emulate FP8 KV/indexer | #19/#17 |
 | PLE 20.48 GB | host pinned budget ≤~25 GB (#18 §6.1); no SATA streaming (#18 §5.2) | PLE host-resident is tight but the only viable trick for Qwen4 FP8 | #13/#19 planning; avoid disk streaming |
-| Validation | no sm_61 execution of the #15 code in this report | All kernel claims are static | Real sm_61 validation on frankenrig in the separate task |
+| Validation | static analysis used no GPU; the #15 implementation (`3f3087d1e`) was built and validated on real frankenrig sm_61 on 2027-01-01 (§2.6) | AWQ and dense WNA16 kernel/e2e claims are now measured on sm_61 | Still unvalidated: MoE WNA16 E2E; W4A8-FP8 off-sm90 error path is unit-tested only (not run on a non-sm90 GPU); target-checkpoint paths (§4–§5) remain **(projected)** |
 
 ## 7. Evidence index
 
 | Topic | Where |
 |---|---|
-| Frozen tree | `e104c7d2e`; this worktree `.worktrees/15-pascal-report`; report path `docs/pascal-quantization-feasibility.md` |
+| Static analysis tree | `e104c7d2e`; this worktree `.worktrees/15-pascal-report`; report path `docs/pascal-quantization-feasibility.md` |
+| #15 implementation branch | `15-pascal-quantization`: code `3f3087d1e`, docs `cbfb4d9b0`, on `main` `e104c7d2e`; worktree `.worktrees/15-pascal-quantization`; not merged into `main` |
+| #15 implementation citations | `vllm/model_executor/layers/quantization/awq.py:74-79`, `:113-130`, `:286-300`; `vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors.py:116-121`, `:601-614`, `:946-961`; `vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe.py:129-284`; `vllm/model_executor/layers/quantization/moe_wna16.py:66-88`, `:155-170`; `csrc/quantization/awq/dequantize.cuh:18-24`; `csrc/quantization/awq/gemm_kernels.cu:351-401` |
+| #15 validation (build, tests, e2e) | native key `sha256-c2b96af3f3190fed`; extension image `ghcr.io/ggeorgovassilis/vllm-pascal-extension:sha256-c2b96af3f3190fed`; test image `vllm-pascal:15-sm61-test` (`sha256:2c70924cf4f64d56...`); `tests/model_executor/test_pascal_quantization_gating.py` → 42 passed, 0 skipped; `tests/kernels/quantization/test_awq.py` → 18 passed, 1 skipped; e2e AWQ/compressed-tensors WNA16 dense results in §2.6.3 |
+| #15 validation artifacts (frankenrig, not committed) | `/home/george/v15-validation/` (`precompiled-build.log`, `test-image-build.log`, `smoke.log`, `gating-test.log`, `test-awq.log`, `real-platform-check.log`, `real-moe-check.log`, `e2e-awq.log`, `e2e-wna16.log`); source `/home/george/v15-src` at `cbfb4d9b0`; models `/home/george/v15-models` |
 | Global capability gate | `vllm/config/vllm.py:494-525` |
 | Config/scheme/kernel floors | §2.2–§2.3 citations; `vllm/model_executor/layers/quantization/__init__.py:103-138`; `vllm/model_executor/kernels/linear/__init__.py:127-148`, `:335-358` |
 | Pascal platform constraints | `vllm/platforms/cuda.py:84-91`, `:132-140`, `:158-168`, `:213-231`, `:538-541`, `:588-608`; `vllm/platforms/interface.py:524-528` |

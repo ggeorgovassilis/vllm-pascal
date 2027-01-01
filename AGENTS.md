@@ -15,9 +15,10 @@ merged upstream.
 | GitHub parent | <https://github.com/uaysk/vllm-pascal> |
 | Upstream | <https://github.com/vllm-project/vllm> |
 | Fork base | `5d6aae457` — upstream vLLM through ~March 2026 |
-| HEAD (`main`) | `9692716ec` "docs: mark #18 offload feasibility branch as merged into main" |
+| HEAD (`main`) | `e104c7d2e` "agent" (includes `451df200d` docs: record vllm-pascal:5-sm61 rebuild from merged main (#18)) |
 | `#2` branch | `2-sm61-256k-context` (code commits `176e0d040`, `736ba6f39`, `553ffa3f0` + docs commits starting at `45a70869f`); merged into `main` (code+docs range `176e0d040`..`45a70869f`; main tip `69c820bee`) |
 | `#18` branch | `18-pascal-offload-feasibility` (commits `9ec9e8798`..`39dd57346`, incl. Batch 1 offloader backports, adapted `#62054`, `torch_utils.py` fixes, `tools/pascal_offload_bench/`); merged into `main` (merge commit `a51c34443`) |
+| `#15` branch | `15-pascal-quantization` (code `3f3087d1e`, docs `cbfb4d9b0`); not merged into `main` |
 | Tags | none in this clone (`git describe --tags` fails) |
 
 Five commits by `uaysk` sit on `5d6aae457`, ending at `36e14f2c1`: `148ea5381`
@@ -59,8 +60,10 @@ Top level:
 
 The MkDocs documentation tree (`mkdocs.yaml`, `examples/`, `benchmarks/`,
 `.buildkite/`, `.gemini/`) was removed from this fork as non-runtime paths;
-`docs/` retains the README logo assets and the #18 offload feasibility report
-(`docs/pascal-offload-feasibility.md`).
+`docs/` retains the README logo assets, the #18 offload feasibility report
+(`docs/pascal-offload-feasibility.md`) and, on the `15-pascal-quantization`
+branch, the #15 quantization feasibility report
+(`docs/pascal-quantization-feasibility.md`).
 
 Inside `vllm/`:
 
@@ -118,17 +121,43 @@ custom-op annotation fixes (`-> None` and fixed-length tuple returns), and the
 `tools/pascal_offload_bench/` benchmark harness; see
 [docs/pascal-offload-feasibility.md](docs/pascal-offload-feasibility.md).
 
+The #15 branch `15-pascal-quantization` (not merged into `main`; code
+`3f3087d1e`, docs `cbfb4d9b0`) adds:
+
+- **AWQ on sm_61**: `AWQConfig` floor 75 → 60; `AWQLinearMethod.apply` routes
+  CC < 7.5 (and unknown capability) decode batches through
+  `ops.awq_dequantize + torch.matmul`, keeping `ops.awq_gemm` for CC >= 7.5
+  small batches; `csrc/quantization/awq` adapts the `dequantize_s4_to_fp16x2`
+  guard to `__CUDA_ARCH__ < 530` (`lop3.b32` sm_50+, `f16x2` arithmetic sm_53+)
+  and backports the 16-byte `uint4` output store from
+  `vllm-project/vllm#63590` (AWQ kernel part only); the Turing+ GEMM kernel
+  keeps its `< 750` guard. AWQ-backed MoE is explicitly rejected below CC 75
+  in `AWQConfig` and `MoeWNA16Config` so lowering the dense floor does not
+  enable Marlin-only/unverified MoE paths; GPTQ-backed `moe_wna16` remains 60.
+- **compressed-tensors on sm_61**: config floor 70 → 60 with per-scheme minima
+  enforced on dense `get_scheme()` and every `CompressedTensorsMoEMethod`
+  selection (WNA16 60, non-Marlin `CompressedTensorsWNA16MoEMethod` on sm_61;
+  Marlin WNA16 75; W4A4 MXFP4 80; W4A4 NVFP4 75; W8A8 FP8 89; W8A8 INT8 75;
+  W4A8 FP8 90 exact); FP8 KV-cache schemes gated at 89 in
+  `CompressedTensorsKVCacheMethod.validate_kv_cache_scheme`; dense W4A8-FP8
+  raises an explicit exact-90 error off sm_90.
+- **Validation**: built and validated on real frankenrig sm_61 on 2027-01-01
+  (AWQ dense and compressed-tensors WNA16 dense e2e; MoE WNA16 selection only,
+  E2E unverified); see
+  [docs/pascal-quantization-feasibility.md](docs/pascal-quantization-feasibility.md).
+
 ## 5. Documentation index
 
 The MkDocs documentation tree (`mkdocs.yaml`) has been removed from this fork;
-`docs/` keeps the README logo assets and the #18 report. The remaining in-repo
-documentation is:
+`docs/` keeps the README logo assets and the #18 report, plus the #15 report on
+the `15-pascal-quantization` branch. The remaining in-repo documentation is:
 
 | Path | Covers |
 |---|---|
 | [README.md](README.md) | Overview; authoritative validated build/run path (P40 recipes and 8x P104-100 256K-context recipe; see Pascal notes) |
 | [docker/README.md](docker/README.md) | Supported Pascal Docker build recipe: pinned base images, precompiled extension artifact, build/publish workflow, caching/parallelism timings, optional slim test target, smoke-run notes, #2 256K long-context QA note |
 | [docs/pascal-offload-feasibility.md](docs/pascal-offload-feasibility.md) | #18 spike report: measured frankenrig baseline (PCIe Gen1 ×4 ~0.8 GB/s/GPU, UVA on sm_61, SATA storage), offloader audit and backports, resident-vs-UVA-vs-prefetch benchmark matrix and failures, storage-streaming no-go, go/no-go envelopes for #13/#19, known gaps |
+| [docs/pascal-quantization-feasibility.md](docs/pascal-quantization-feasibility.md) | #15 report: capability gates and per-scheme floors, 8 upstream software-dequant/online-requant PRs (all inert on current sm_61 paths), Qwen4 FP8 / NemoChonk MXFP4 envelopes, prototype P1–P3, #15 implementation and real sm_61 validation (§2.6) |
 
 ## 6. Build, test, lint and workflow
 
@@ -200,6 +229,8 @@ Fork-added tests:
 - `tests/model_executor/offloader/test_base.py`, `tests/model_executor/offloader/test_prefetch.py` (#18 offloader backports)
 - `tests/utils_/test_torch_utils.py` (#18 custom-op annotation fixes)
 - `tests/kernels/moe/test_moe.py::test_host_resident_weights_take_sorted_path` (#18 host-resident MoE sorted path)
+- `tests/model_executor/test_pascal_quantization_gating.py` (#15 AWQ/compressed-tensors capability, routing and MoE gating)
+- `tests/kernels/quantization/test_awq.py` (#15 additions: `#63590` dequantize parity test and sm_61 decode routing test)
 
 **Benchmark**: `vllm bench serve --backend vllm --model <model> --dataset-name
 sharegpt --dataset-path <path> ...` (subcommands: latency, serve, throughput,
@@ -269,6 +300,33 @@ environment rather than assuming a P40.
   2027-01-01).
 - Measured tables, model-by-model go/no-go envelopes (#13/#19) and gaps:
   [docs/pascal-offload-feasibility.md](docs/pascal-offload-feasibility.md).
+
+**Quantization (#15):**
+
+- On the `15-pascal-quantization` branch (not merged into `main`), AWQ dense
+  (config floor 60) works on sm_61 via `ops.awq_dequantize + torch.matmul` for
+  CC < 7.5 decode batches; the CUDA part is the `#63590` 16-byte `uint4` store
+  plus a `dequantize.cuh` guard lowered to `__CUDA_ARCH__ < 530` (the Turing+
+  GEMM kernel keeps its `< 750` guard). Compressed-tensors WNA16 dense runs via
+  `ExllamaLinearKernel` (config floor 60 with per-scheme minima on dense and
+  MoE). `--dtype half` is required for both.
+- Validated on real frankenrig sm_61 (2027-01-01): AWQ dense
+  `Qwen/Qwen2.5-0.5B-Instruct-AWQ` and compressed-tensors WNA16 dense
+  `nm-testing/tinyllama-oneshot-w4a16-group128-v2` e2e at TP=1 with
+  `--dtype half --enforce-eager --max-model-len 512
+  --gpu-memory-utilization 0.75`. AWQ load 37.86 s, generate 0.68 s for 8
+  greedy tokens; WNA16 load 179.58 s (Exllama warmup alone 143.86 s), generate
+  5.30 s for 8 greedy tokens. Exllama WNA16 warmup is slow on P104-100 but
+  functional.
+- AWQ-backed MoE is explicitly rejected below CC 75 with a clear `ValueError`;
+  GPTQ-backed `moe_wna16` remains 60. Compressed-tensors WNA16 MoE selection
+  picks the non-Marlin `CompressedTensorsWNA16MoEMethod` on sm_61, but its E2E
+  path is **unverified** (no small compressed-tensors W4A16 MoE checkpoint fits
+  one 8 GB P104-100; candidates are 8.3–16.7 GB and need TP >= 2).
+  FP8/NVFP4/INT8-W8A8/W4A8-FP8 compressed-tensors schemes remain gated.
+- Hardware limits are unchanged: no FP8/FP4 tensor cores, no native BF16,
+  48 KiB shared-memory limit per block. Detailed report and validation
+  evidence: [docs/pascal-quantization-feasibility.md](docs/pascal-quantization-feasibility.md).
 
 **Build/run gotchas:**
 
