@@ -232,6 +232,35 @@ Fork-added tests:
 - `tests/model_executor/test_pascal_quantization_gating.py` (#15 AWQ/compressed-tensors capability, routing and MoE gating)
 - `tests/kernels/quantization/test_awq.py` (#15 additions: `#63590` dequantize parity test and sm_61 decode routing test)
 
+**Test-run tips (Docker test image):**
+
+- The test image `vllm-pascal:5-sm61-test` exists on hiphop and frankenrig;
+  build and run it as described in
+  [docker/README.md](docker/README.md#optional-test-image) ("Optional test
+  image").
+- Kernel tests spend most of their wall time in Triton JIT compilation, and
+  `docker run --rm` discards the container's Triton cache on exit. Mount a
+  persistent cache, e.g.
+  `-v "$HOME/.cache/triton:/triton-cache" -e TRITON_CACHE_DIR=/triton-cache`.
+- The slim test image pins only `pytest==8.3.5` and `tblib==3.1.0` (no
+  `pytest-xdist`). For large parametrized runs, shard pytest node IDs across
+  parallel `docker run` workers (e.g. 4-8 shards, `OMP_NUM_THREADS=1` each,
+  sharing the Triton cache); a single pytest process otherwise uses one core
+  (~15 min for the ~1,000-case `tests/kernels/test_fla_layernorm_guard.py` on
+  hiphop's 16 cores).
+- Do not rerun the full `tests/kernels/test_fla_layernorm_guard.py` matrix after
+  every edit; use it as a one-off sanity pass or a targeted `-k` subset. The
+  fork Pascal guard tests (`tests/v1/attention/test_pascal_sm61_guards.py`,
+  `tests/platforms/test_pascal_compile_backend.py`) are fast, pure Python and
+  belong in the inner loop.
+- Offline Triton compile sweeps are CPU-bound: fan out shape/config
+  combinations across processes (process pool) and reuse the persistent Triton
+  cache directory.
+- Host routing: run fast static/guard tests and generic Triton kernel tests on
+  `hiphop` (Ada RTX 4060; not real Pascal validation); run real sm_61 kernel
+  correctness and E2E validation on `frankenrig` via SSH (see the frankenrig
+  facts in §2 and the validated README/Docker recipes).
+
 **Benchmark**: `vllm bench serve --backend vllm --model <model> --dataset-name
 sharegpt --dataset-path <path> ...` (subcommands: latency, serve, throughput,
 sweep, startup, mm-processor).
