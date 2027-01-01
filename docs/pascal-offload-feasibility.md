@@ -40,8 +40,8 @@ Images built on `frankenrig` for this spike:
 sm_61 such an image reports
 `current_platform.get_compile_backend() == "inductor"` and TP=8 startup fails
 with `GPUTooOldForTriton`. **Rebuild `vllm-pascal:5-sm61` from `main` before
-using it for Pascal offload work**; the `5-sm61` tag on `frankenrig` is
-rebuilt from `main` after the #18 merge.
+using it for Pascal offload work**; the `5-sm61` tag on `frankenrig` was
+rebuilt from merged `main` (`a51c34443`) on 2027-01-01.
 
 Validation ran before `18-offload` existed, using `vllm-pascal:2-sm61-256k` /
 `-test` (built from `553ffa3f0`) with the five branch runtime files bind-mounted
@@ -553,7 +553,8 @@ without PLE; with W4A16 (~18 GB) it fits VRAM resident → **go for #17/#15**.
   workable.
 - **`vllm-pascal:5-sm61` images built before the #2 merge** (e.g.
   `bf7289df1`) are stale pre-#2; rebuild from `main` before reusing them (the
-  frankenrig `5-sm61` tag is rebuilt from `main` after the #18 merge).
+  frankenrig `5-sm61` tag was rebuilt from merged `main` (`a51c34443`) on
+  2027-01-01).
 - **`docker/scripts/precompiled_wheel.py` / `build_pascal.sh --precompiled`
   fails on a non-git build context**: the `wheel-precompiled` stage does not set
   `SETUPTOOLS_SCM_PRETEND_VERSION` (unlike `csrc-build`), so setuptools-scm
@@ -583,8 +584,9 @@ without PLE; with W4A16 (~18 GB) it fits VRAM resident → **go for #17/#15**.
 - Benchmark rows used `vllm-pascal:18-offload` (`1c26e4e62`) for dense, granite
   and Qwen2.5-7B, and `vllm-pascal:18-offload-moefix` (`d00d3119a`) for
   Qwen1.5-MoE.
-- `vllm-pascal:5-sm61` on frankenrig predates #2 and must not be used for these
-  paths without a rebuild.
+- `vllm-pascal:5-sm61` on frankenrig was rebuilt from merged `main`
+  (`a51c34443`) on 2027-01-01, so pre-#2 images are superseded; images built
+  before the #2 merge must not be used for these paths without a rebuild.
 
 ## 8. Evidence index
 

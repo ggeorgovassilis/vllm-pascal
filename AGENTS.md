@@ -15,7 +15,7 @@ merged upstream.
 | GitHub parent | <https://github.com/uaysk/vllm-pascal> |
 | Upstream | <https://github.com/vllm-project/vllm> |
 | Fork base | `5d6aae457` — upstream vLLM through ~March 2026 |
-| HEAD (`main`) | `a51c34443` "Merge Pascal sm_61 RAM/MoE offload and storage streaming feasibility spike (#18)" |
+| HEAD (`main`) | `9692716ec` "docs: mark #18 offload feasibility branch as merged into main" |
 | `#2` branch | `2-sm61-256k-context` (code commits `176e0d040`, `736ba6f39`, `553ffa3f0` + docs commits starting at `45a70869f`); merged into `main` (code+docs range `176e0d040`..`45a70869f`; main tip `69c820bee`) |
 | `#18` branch | `18-pascal-offload-feasibility` (commits `9ec9e8798`..`39dd57346`, incl. Batch 1 offloader backports, adapted `#62054`, `torch_utils.py` fixes, `tools/pascal_offload_bench/`); merged into `main` (merge commit `a51c34443`) |
 | Tags | none in this clone (`git describe --tags` fails) |
@@ -265,7 +265,8 @@ environment rather than assuming a P40.
   exceeds RAM.
 - Images built before the #2 merge (e.g. `bf7289df1`) predate the #2
   eager-compile fixes; rebuild `vllm-pascal:5-sm61` from `main` before use
-  (the frankenrig `5-sm61` tag is being rebuilt from `main` separately).
+  (the frankenrig `5-sm61` tag was rebuilt from `main` at `a51c34443` on
+  2027-01-01).
 - Measured tables, model-by-model go/no-go envelopes (#13/#19) and gaps:
   [docs/pascal-offload-feasibility.md](docs/pascal-offload-feasibility.md).
 
