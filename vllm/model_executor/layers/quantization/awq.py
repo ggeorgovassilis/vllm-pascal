@@ -20,6 +20,7 @@ from vllm.model_executor.layers.quantization.base_config import (
 )
 from vllm.model_executor.layers.quantization.utils.quant_utils import is_layer_skipped
 from vllm.model_executor.parameter import GroupQuantScaleParameter, PackedvLLMParameter
+from vllm.platforms import current_platform
 from vllm.transformers_utils.config import get_safetensors_params_metadata
 
 if TYPE_CHECKING:
@@ -71,8 +72,10 @@ class AWQConfig(QuantizationConfig):
 
     @classmethod
     def get_min_capability(cls) -> int:
-        # The AWQ kernel only supports Turing or newer GPUs.
-        return 75
+        # The AWQ GEMM kernel only supports Turing or newer GPUs (CC >= 7.5),
+        # but Pascal-class GPUs fall back to awq_dequantize + torch.matmul in
+        # AWQLinearMethod.apply.
+        return 60
 
     @staticmethod
     def get_config_filenames() -> list[str]:
@@ -110,6 +113,19 @@ class AWQConfig(QuantizationConfig):
             from .moe_wna16 import MoeWNA16Config
             from .utils.marlin_utils import check_moe_marlin_supports_layer
 
+            # AWQ-backed MoE runs through the AWQ Marlin MoE backend
+            # (AWQMarlinMoEMethod); there is no Pascal-capable AWQ MoE path.
+            capability_tuple = current_platform.get_device_capability()
+            device_capability = (
+                -1 if capability_tuple is None else capability_tuple.to_int()
+            )
+            awq_moe_min_capability = AWQMarlinConfig.get_min_capability()
+            if device_capability < awq_moe_min_capability:
+                raise ValueError(
+                    "AWQ-backed MoE is not supported for the current GPU. "
+                    f"Minimum capability: {awq_moe_min_capability}. "
+                    f"Current capability: {device_capability}."
+                )
             if not check_moe_marlin_supports_layer(layer, self.group_size):
                 logger.warning_once(
                     f"Layer '{prefix}' is not supported by AWQMoeMarlin. "
@@ -268,7 +284,14 @@ class AWQLinearMethod(LinearMethodBase):
         # num_tokens >= threshold
         FP16_MATMUL_HEURISTIC_CONDITION = x.shape[:-1].numel() >= 256
 
-        if FP16_MATMUL_HEURISTIC_CONDITION:
+        # ops.awq_gemm is only compiled for Turing+ (CC >= 7.5). On Pascal and
+        # older devices (or when the capability is unknown) dequantize the
+        # weights and use an fp16 matmul for decode batches instead.
+        capability_tuple = current_platform.get_device_capability()
+        device_capability = (
+            -1 if capability_tuple is None else capability_tuple.to_int()
+        )
+        if FP16_MATMUL_HEURISTIC_CONDITION or device_capability < 75:
             out = ops.awq_dequantize(qweight, scales, qzeros, 0, 0, 0)
             out = torch.matmul(reshaped_x, out)
         else:

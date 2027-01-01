@@ -39,7 +39,7 @@ vLLM is a high-throughput LLM/VLM/audio serving engine built around **PagedAtten
    - `TRITON_ATTN` (`triton_attn.py`) writes KV via `triton_reshape_and_cache_flash` and runs `triton_unified_attention` (with `sm_61` 48 KiB guards).
 5. **Models, Quantization & Offloading (`vllm/model_executor/`)**:
    - `models/`: HF-compatible models (incl. Qwen3, Qwen3-Next, Qwen3.5, Qwen3-ASR-realtime, Whisper-causal).
-   - `layers/quantization/`: lazy per-method imports; CC >= 60 enabled for `bitsandbytes`, `gptq`, `gguf`, `moe_wna16`, `inc`, and `compressed_tensors_wNa16` (note: top-level `CompressedTensorsConfig` still gates at 70 and `AWQConfig` at 75 — tracked in #15).
+   - `layers/quantization/`: lazy per-method imports; CC >= 60 enabled for `bitsandbytes`, `gptq`, `gguf`, `moe_wna16`, `inc`, and `compressed_tensors_wNa16`. On the `15-pascal-quantization` branch (not merged into `main`): `AWQConfig` floor 60 with `awq_dequantize + torch.matmul` decode on CC < 7.5 and an adapted `dequantize.cuh` guard (`< 530`), `CompressedTensorsConfig` floor 60 with per-scheme minima on dense and MoE (WNA16 via Exllama on sm_61; FP8/NVFP4/INT8-W8A8/W4A8-FP8 still gated), AWQ-backed MoE rejected below CC 75, and WNA16 MoE E2E unverified (selection only); report at `docs/pascal-quantization-feasibility.md`.
    - `offloader/`: `UVAOffloader` (`--cpu-offload-gb`) and `PrefetchOffloader` (`--offload-group-size`, etc.).
 6. **Sampling (`vllm/v1/sample/`)**: Skips Triton top-k/top-p on `CC < 8.0` (uses torch sort). Registers built-in `NoRepeatNGramLogitsProcessor` / `MinerULogitsProcessor`.
 7. **Native Kernels (`csrc/`, `CMakeLists.txt`, `setup.py`)**: `_targets_pascal_cuda()` adds `6.0;6.1;6.2` and skips FlashMLA, QuTLASS, `vllm-flash-attn`, and FA2/FA3/FA4.
@@ -61,7 +61,7 @@ Never violate these invariants when writing or backporting code:
   - **UVA works on `sm_61`** (`UnifiedAddressing=1`). Selective UVA MoE expert offload is the only tolerable MoE offload path; dense prefetch is better than UVA for prefill/TTFT but still PCIe-bound.
   - `PrefetchOffloader` has ~2× pinned host-RAM amplification (keep pinned offload ≤~25 GB on the 62 GiB host) and its `StaticBufferPool` is under-accounted in `Available KV cache memory`.
   - **Storage streaming (`mode="disk"`, PLE `disk_offload`) is a no-go on SATA-only `frankenrig`**; revisit only on an NVMe host.
-  - **VRAM-resident quantization (4-bit/WNA16/GPTQ/AWQ) is the primary path** for fitting ~30B+ models on 64 GB (8× 8 GB).
+   - **VRAM-resident quantization (4-bit/WNA16/GPTQ/AWQ) is the primary path** for fitting ~30B+ models on 64 GB (8× 8 GB). On the `15-pascal-quantization` branch (not merged into `main`), AWQ and compressed-tensors WNA16 dense are validated on real sm_61; AWQ-backed MoE is rejected below CC 75.
 - **Known `torch 2.10` custom-op gotchas:** `typing.get_type_hints()` turns `-> None` into `NoneType` (rejected by `infer_schema`) and fixed-length `tuple[T, T]` must not be flattened to `List[T]` (breaks `moe_forward_shared`).
 
 ---
@@ -99,7 +99,7 @@ When asked to evaluate or pull an upstream PR/improvement:
 Check GitHub issues before starting overlapping work:
 - **#13** — Master upstream backport & model feasibility plan.
 - **#14** — MRV2 `sm_61` audit & lossless tiered KV offloading vs. TurboQuant.
-- **#15** — Unlock AWQ (`sm_61` dequant decode + `#63590`) & `compressed-tensors` WNA16; evaluate 2026 software dequant (OCP MX `#64406`, online re-quant `#60276`/`#68150`, W8A16 FP8 `#71875`).
+- **#15** — AWQ and `compressed-tensors` WNA16 on `sm_61`: on the `15-pascal-quantization` branch (not merged into `main`), AWQ floor 60 with `awq_dequantize + torch.matmul` decode on CC < 7.5, adapted `dequantize.cuh` guard, `#63590` uint4 store, AWQ-backed MoE rejected < 75; compressed-tensors config floor 60 with per-scheme enforcement (WNA16 Exllama on `sm_61`, FP8/NVFP4/INT8-W8A8/W4A8-FP8 still gated), FP8 KV-cache gate 89; validated on real `sm_61` except MoE WNA16 E2E (selection only, unverified). 2026 software dequant evaluated as inert/deferred; report at `docs/pascal-quantization-feasibility.md`.
 - **#16** — Fix unreachable SWA branch / $O(N^2)$ mask in `cuda_paged_attn.py` & backport verified attention/MoE/V1 fixes.
 - **#17** — Audit FLA/GatedDeltaNet Triton kernels for 48 KiB `sm_61` & validate `Qwen3.6-35B-A3B`.
 - **#18** — RAM offloading, MoE expert offloading & storage streaming feasibility spike.

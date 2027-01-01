@@ -10,12 +10,14 @@ from compressed_tensors.quantization import (
     ActivationOrdering,
     QuantizationArgs,
     QuantizationStrategy,
+    QuantizationType,
 )
 
 import vllm.model_executor.layers.fused_moe.modular_kernel as mk
 from vllm import _custom_ops as ops
 from vllm.distributed import get_tensor_model_parallel_world_size
 from vllm.logger import init_logger
+from vllm.model_executor.kernels.linear import MarlinLinearKernel
 from vllm.model_executor.layers.fused_moe import (
     FusedMoE,
     FusedMoEActivationFormat,
@@ -53,6 +55,15 @@ from vllm.model_executor.layers.fused_moe.oracle.nvfp4 import (
     make_nvfp4_moe_kernel,
     make_nvfp4_moe_quant_config,
     select_nvfp4_moe_backend,
+)
+from vllm.model_executor.layers.quantization.compressed_tensors.schemes import (
+    CompressedTensorsW4A4Fp4,
+    CompressedTensorsW4A8Fp8,
+    CompressedTensorsW4A8Int,
+    CompressedTensorsW4A16Mxfp4,
+    CompressedTensorsW8A8Fp8,
+    CompressedTensorsW8A8Int8,
+    CompressedTensorsWNA16,
 )
 from vllm.model_executor.layers.quantization.compressed_tensors.schemes.compressed_tensors_wNa16 import (  # noqa
     WNA16_SUPPORTED_BITS,
@@ -150,6 +161,9 @@ class CompressedTensorsMoEMethod(FusedMoEMethodBase):
         format = scheme_dict.get("format")
 
         if quant_config._is_mxfp4(weight_quant):
+            quant_config._check_scheme_supported(
+                CompressedTensorsW4A4Mxfp4MoEMethod.get_min_capability()
+            )
             return CompressedTensorsW4A4Mxfp4MoEMethod(layer.moe_config)
 
         if quant_config._is_wNa16_group_channel(weight_quant, input_quant):
@@ -170,11 +184,19 @@ class CompressedTensorsMoEMethod(FusedMoEMethodBase):
                     f" and bits: {weight_quant.num_bits}",
                 )
 
-            # Prefer to use the MarlinMoE kernel when it is supported.
-            if (
-                not check_moe_marlin_supports_layer(layer, group_size)
-                or current_platform.is_rocm()
-            ):
+            # Prefer to use the MarlinMoE kernel when both the layer shape and
+            # the device capability support it.
+            capability_tuple = current_platform.get_device_capability()
+            device_capability = (
+                -1 if capability_tuple is None else capability_tuple.to_int()
+            )
+            use_marlin_moe = (
+                not current_platform.is_rocm()
+                and check_moe_marlin_supports_layer(layer, group_size)
+                and device_capability
+                >= CompressedTensorsWNA16MarlinMoEMethod.get_min_capability()
+            )
+            if not use_marlin_moe:
                 if (
                     weight_quant.strategy == QuantizationStrategy.GROUP
                     and weight_quant.actorder
@@ -183,11 +205,17 @@ class CompressedTensorsMoEMethod(FusedMoEMethodBase):
                     raise ValueError(
                         "WNA16MoE is not supported with actorder=group/dynamic."
                     )
+                quant_config._check_scheme_supported(
+                    CompressedTensorsWNA16MoEMethod.get_min_capability()
+                )
                 logger.info_once("Using CompressedTensorsWNA16MoEMethod")
                 return CompressedTensorsWNA16MoEMethod(
                     weight_quant, input_quant, layer.moe_config
                 )
             else:
+                quant_config._check_scheme_supported(
+                    CompressedTensorsWNA16MarlinMoEMethod.get_min_capability()
+                )
                 logger.info_once("Using CompressedTensorsWNA16MarlinMoEMethod")
                 return CompressedTensorsWNA16MarlinMoEMethod(
                     weight_quant, input_quant, layer.moe_config
@@ -201,6 +229,9 @@ class CompressedTensorsMoEMethod(FusedMoEMethodBase):
                     "For NVFP4 weights, input quantization must also be NVFP4 format ",
                     f"or None for NVFP4A16, found {input_quant}",
                 )
+            quant_config._check_scheme_supported(
+                CompressedTensorsW4A4Nvfp4MoEMethod.get_min_capability()
+            )
             return CompressedTensorsW4A4Nvfp4MoEMethod(
                 layer.moe_config, layer_name, use_a16=(input_quant is None)
             )
@@ -209,19 +240,37 @@ class CompressedTensorsMoEMethod(FusedMoEMethodBase):
             or quant_config._is_fp8_w8a8_sm100(weight_quant, input_quant)
             or quant_config._is_fp8_w8a8(weight_quant, input_quant)
         ):
+            quant_config._check_scheme_supported(
+                CompressedTensorsW8A8Fp8MoEMethod.get_min_capability()
+            )
             return CompressedTensorsW8A8Fp8MoEMethod(
                 weight_quant, input_quant, layer.moe_config
             )
         elif quant_config._is_dynamic_token_w8a8(weight_quant, input_quant):
+            quant_config._check_scheme_supported(
+                CompressedTensorsW8A8Int8MoEMethod.get_min_capability()
+            )
             return CompressedTensorsW8A8Int8MoEMethod(
                 weight_quant, input_quant, layer.moe_config
             )
-        elif quant_config._is_fp8_w4a8_sm90(weight_quant, input_quant):
+        elif (
+            quant_config._is_fp8_w4a8(weight_quant, input_quant)
+            and input_quant.type == QuantizationType.FLOAT
+        ):
+            # W4A8 FP8 (INT4 weights + FP8 activations) MoE kernels require
+            # Hopper (sm_90) exactly.
+            quant_config._check_scheme_supported(
+                CompressedTensorsW4A8Fp8MoEMethod.get_min_capability(),
+                match_exact=True,
+            )
             logger.info_once("Using CompressedTensorsW4A8Fp8MoEMethod")
             return CompressedTensorsW4A8Fp8MoEMethod(
                 weight_quant, input_quant, layer.moe_config
             )
         elif quant_config._is_dynamic_token_w4a8_int(weight_quant, input_quant):
+            quant_config._check_scheme_supported(
+                CompressedTensorsW4A8Int8MoEMethod.get_min_capability()
+            )
             return CompressedTensorsW4A8Int8MoEMethod(
                 weight_quant, input_quant, layer.moe_config
             )
@@ -232,6 +281,11 @@ class CompressedTensorsMoEMethod(FusedMoEMethodBase):
 
 
 class CompressedTensorsW4A4Mxfp4MoEMethod(CompressedTensorsMoEMethod):
+    @classmethod
+    def get_min_capability(cls) -> int:
+        # Matches the MXFP4 linear scheme floor.
+        return CompressedTensorsW4A16Mxfp4.get_min_capability()
+
     def __init__(self, moe):
         super().__init__(moe)
         self.group_size = 32
@@ -360,6 +414,11 @@ class CompressedTensorsW4A4Mxfp4MoEMethod(CompressedTensorsMoEMethod):
 
 
 class CompressedTensorsW4A4Nvfp4MoEMethod(CompressedTensorsMoEMethod):
+    @classmethod
+    def get_min_capability(cls) -> int:
+        # Matches the NVFP4 linear scheme floor.
+        return CompressedTensorsW4A4Fp4.get_min_capability()
+
     def __init__(
         self,
         moe: FusedMoEConfig,
@@ -633,6 +692,10 @@ class CompressedTensorsW4A4Nvfp4MoEMethod(CompressedTensorsMoEMethod):
 
 class CompressedTensorsW8A8Fp8MoEMethod(CompressedTensorsMoEMethod):
     """W8A8 FP8 MoE quantization using compressed tensors."""
+
+    @classmethod
+    def get_min_capability(cls) -> int:
+        return CompressedTensorsW8A8Fp8.get_min_capability()
 
     def __init__(
         self,
@@ -1000,6 +1063,10 @@ class CompressedTensorsW8A8Fp8MoEMethod(CompressedTensorsMoEMethod):
 
 
 class CompressedTensorsW8A8Int8MoEMethod(CompressedTensorsMoEMethod):
+    @classmethod
+    def get_min_capability(cls) -> int:
+        return CompressedTensorsW8A8Int8.get_min_capability()
+
     def __init__(
         self,
         weight_quant: QuantizationArgs,
@@ -1135,6 +1202,14 @@ class CompressedTensorsW8A8Int8MoEMethod(CompressedTensorsMoEMethod):
 
 
 class CompressedTensorsWNA16MarlinMoEMethod(CompressedTensorsMoEMethod):
+    @classmethod
+    def get_min_capability(cls) -> int:
+        # Marlin kernels are Turing+; the WNA16 scheme floor (60) is lower.
+        return max(
+            CompressedTensorsWNA16.get_min_capability(),
+            MarlinLinearKernel.get_min_capability(),
+        )
+
     def __init__(
         self,
         weight_quant: QuantizationArgs,
@@ -1658,6 +1733,10 @@ class CompressedTensorsWNA16MarlinMoEMethod(CompressedTensorsMoEMethod):
 
 
 class CompressedTensorsWNA16MoEMethod(CompressedTensorsMoEMethod):
+    @classmethod
+    def get_min_capability(cls) -> int:
+        return CompressedTensorsWNA16.get_min_capability()
+
     def __init__(
         self,
         weight_quant: QuantizationArgs,
@@ -1907,6 +1986,10 @@ class CompressedTensorsW4A8Int8MoEMethod(CompressedTensorsMoEMethod):
     - Activations: FP32/Bf16 dynamic per-token (A8 Int),
       quantized inside the kernel
     """
+
+    @classmethod
+    def get_min_capability(cls) -> int:
+        return CompressedTensorsW4A8Int.get_min_capability()
 
     def __init__(
         self,
@@ -2221,6 +2304,10 @@ class CompressedTensorsW4A8Int8MoEMethod(CompressedTensorsMoEMethod):
 
 
 class CompressedTensorsW4A8Fp8MoEMethod(CompressedTensorsMoEMethod):
+    @classmethod
+    def get_min_capability(cls) -> int:
+        return CompressedTensorsW4A8Fp8.get_min_capability()
+
     def __init__(
         self,
         weight_quant: QuantizationArgs,

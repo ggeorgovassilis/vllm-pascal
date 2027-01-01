@@ -57,7 +57,6 @@ class MoeWNA16Config(QuantizationConfig):
         self.full_config = full_config
         self.use_marlin = False
         # Avoid circular import
-        from vllm.model_executor.layers.quantization.awq import AWQConfig
         from vllm.model_executor.layers.quantization.awq_marlin import AWQMarlinConfig
         from vllm.model_executor.layers.quantization.gptq_marlin import GPTQMarlinConfig
 
@@ -68,12 +67,16 @@ class MoeWNA16Config(QuantizationConfig):
             device_capability = (
                 -1 if capability_tuple is None else capability_tuple.to_int()
             )
-            awq_min_capability = AWQConfig.get_min_capability()
-            if device_capability < awq_min_capability:
+            # AWQ-backed MoE is served by the Marlin MoE backend
+            # (AWQMarlinConfig / AWQMarlinMoEMethod). Gate on that backend's
+            # own capability requirement rather than the dense AWQ floor
+            # (which is lowered to 60 for the dequantize+matmul fallback).
+            awq_moe_min_capability = AWQMarlinConfig.get_min_capability()
+            if device_capability < awq_moe_min_capability:
                 raise ValueError(
                     "The quantization method moe_wna16 + awq is not supported "
                     "for the current GPU. "
-                    f"Minimum capability: {awq_min_capability}. "
+                    f"Minimum capability: {awq_moe_min_capability}. "
                     f"Current capability: {device_capability}."
                 )
             self.use_marlin = AWQMarlinConfig.is_awq_marlin_compatible(full_config)
@@ -95,8 +98,9 @@ class MoeWNA16Config(QuantizationConfig):
 
     @classmethod
     def get_min_capability(cls) -> int:
-        # GPTQ-backed MoE can fall back to the Exllama path on Pascal-class GPUs.
-        # AWQ-backed MoE is still rejected separately in __init__.
+        # GPTQ-backed MoE can fall back to the Triton WNA16 kernel path on
+        # Pascal-class GPUs. AWQ-backed MoE is still rejected separately in
+        # __init__ using the AWQ Marlin MoE backend's capability floor.
         return 60
 
     @classmethod
@@ -151,15 +155,15 @@ class MoeWNA16Config(QuantizationConfig):
             -1 if capability_tuple is None else capability_tuple.to_int()
         )
         # Avoid circular import
-        from vllm.model_executor.layers.quantization.awq import AWQConfig
+        from vllm.model_executor.layers.quantization.awq_marlin import AWQMarlinConfig
 
-        awq_min_capability = AWQConfig.get_min_capability()
+        awq_moe_min_capability = AWQMarlinConfig.get_min_capability()
 
         gptq_compatible = quant_method == "gptq" and not desc_act and num_bits in [4, 8]
         awq_compatible = (
             quant_method == "awq"
             and num_bits == 4
-            and device_capability >= awq_min_capability
+            and device_capability >= awq_moe_min_capability
         )
 
         return gptq_compatible or awq_compatible
