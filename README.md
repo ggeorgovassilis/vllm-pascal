@@ -250,9 +250,9 @@ experts are int4, everything else is BF16 loaded as fp16). Download that
 repository with the Hugging Face client of your choice into
 `/data/models/qwen3.6-35b-a3b-gptq-int4`.
 
-Build the serving image from a tree containing the #17 changes: branch
-`17-pascal-fla-gdn` or `main` once #17 is merged. The validation run used the
-branch test image `vllm-pascal:17-sm61-test` (`0.1.dev14646+g368c453aa`,
+The #17 changes are merged into `main` at merge commit `a220b20cf`; build the
+serving image `vllm-pascal:5-sm61` from merged `main`. The validation run used
+the branch test image `vllm-pascal:17-sm61-test` (`0.1.dev14646+g368c453aa`,
 torch `2.10.0+cu126`); the command below uses the canonical runtime tag.
 
 ```bash

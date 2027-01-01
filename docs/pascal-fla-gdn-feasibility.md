@@ -6,7 +6,9 @@ the #17 code commits `37afbfc76` and `368c453aa` on branch `17-pascal-fla-gdn`.
 Upstream PR facts were captured on 2027-01-01 with `gh pr view` / `gh pr diff`
 against `vllm-project/vllm` and recorded in the Phase 1c backport map. All
 hardware results are from **real frankenrig sm_61** (8× NVIDIA Tesla P104-100,
-CC 6.1) on 2027-01-01. The branch is not yet merged into `main`.
+CC 6.1) on 2027-01-01. The #17 branch is merged into `main` at merge commit
+`a220b20cf` (branch commits `37afbfc76`..`19a7114c7`, including report/docs
+`1c6e47953` and test nit-fix `19a7114c7`).
 
 Everything in this report is either **verified (local)**, **verified
 (upstream)**, **verified (sm_61)**, or **(unverified)** as labelled below; no
@@ -60,7 +62,10 @@ checkpoint is at `/data/models/qwen3.6-35b-a3b-gptq-int4` (not committed).
 The branch was built into `vllm-pascal:17-sm61-test`
 (`sha256:128323db99dc...`, created 2027-01-01T17:18:30Z, installed vllm
 `0.1.dev14646+g368c453aa`, torch `2.10.0+cu126`, native key
-`sha256-c2b96af3f3190fed`).
+`sha256-c2b96af3f3190fed`). The branch was subsequently merged into `main` at
+merge commit `a220b20cf` (branch commits `37afbfc76`..`19a7114c7`: code
+`37afbfc76`, `368c453aa`, merge of `main` `001d1b67f`, report/docs `1c6e47953`,
+test nit-fix `19a7114c7`).
 
 ## 2. FLA/GDN sm_61 48 KiB shared-memory audit (#17, commit `37afbfc76`)
 
@@ -516,7 +521,7 @@ All items below are **(unverified)** or follow-ups unless noted.
 
 | Topic | Where |
 |---|---|
-| #17 branch | `17-pascal-fla-gdn`: code `37afbfc76` (FLA audit/guards), `368c453aa` (backports/tests), merge of `main` `001d1b67f`; report/docs commit on top; not yet merged into `main` |
+| #17 branch | `17-pascal-fla-gdn`: code `37afbfc76` (FLA audit/guards), `368c453aa` (backports/tests), merge of `main` `001d1b67f`, report/docs `1c6e47953`, test nit-fix `19a7114c7` (range `37afbfc76`..`19a7114c7`); merged into `main` at merge commit `a220b20cf` |
 | Base / main | fork base `5d6aae457`; `main` at `6a4f2cbbf` before #17, `9d40e935e` merged in `001d1b67f` |
 | Audit result | §2; `vllm/model_executor/layers/fla/ops/utils.py:34`, `:37`; `chunk_scaled_dot_kkt.py:20`, `:54`; `tests/kernels/test_pascal_fla_sm61_guards.py` (12 tests); Phase 1a sweep 2,532 rows (§2.1) |
 | Backports | §3; `chunk_delta_h.py:23`, `:50`, `:80`, `:334`; `chunk_o.py:22`, `:26`, `:55`; `qwen3_next.py:417`, `:499`; `qwen3_5.py:150`; Phase 1c map (`.worktrees/17-notes/backport-map.md`, not committed) |

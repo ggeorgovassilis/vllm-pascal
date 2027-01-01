@@ -15,11 +15,11 @@ merged upstream.
 | GitHub parent | <https://github.com/uaysk/vllm-pascal> |
 | Upstream | <https://github.com/vllm-project/vllm> |
 | Fork base | `5d6aae457` — upstream vLLM through ~March 2026 |
-| HEAD (`main`) | `9d40e935e` "docs: record Docker test-run parallelism tips in AGENTS.md" (includes `5cd0561c4` merge of #15, `e104c7d2e` "agent", #15 commits `3f3087d1e`..`ed0235847`, `451df200d` (#18) and `6a4f2cbbf` (#15) docs recording the `vllm-pascal:5-sm61` rebuild from merged main) |
+| HEAD (`main`) | `a220b20cf` "Merge Pascal sm_61 FLA/GDN audit, backports and Qwen3.6-35B-A3B validation (#17)" (includes `5cd0561c4` merge of #15, `e104c7d2e` "agent", #15 commits `3f3087d1e`..`ed0235847`, `451df200d` (#18) and `6a4f2cbbf` (#15) docs recording the `vllm-pascal:5-sm61` rebuild from merged main, and #17 commits `37afbfc76`..`19a7114c7`) |
 | `#2` branch | `2-sm61-256k-context` (code commits `176e0d040`, `736ba6f39`, `553ffa3f0` + docs commits starting at `45a70869f`); merged into `main` (code+docs range `176e0d040`..`45a70869f`; main tip `69c820bee`) |
 | `#18` branch | `18-pascal-offload-feasibility` (commits `9ec9e8798`..`39dd57346`, incl. Batch 1 offloader backports, adapted `#62054`, `torch_utils.py` fixes, `tools/pascal_offload_bench/`); merged into `main` (merge commit `a51c34443`) |
 | `#15` branch | `15-pascal-quantization` (commits `3f3087d1e`..`ed0235847`: code `3f3087d1e`, report `cbfb4d9b0`, docs `ed0235847`); merged into `main` (merge commit `5cd0561c4`) |
-| `#17` branch | `17-pascal-fla-gdn` (code commits `37afbfc76`, `368c453aa`; merge of `main` `9d40e935e` at `001d1b67f`; report/docs on top); not yet merged into `main` |
+| `#17` branch | `17-pascal-fla-gdn` (commits `37afbfc76`..`19a7114c7`: code `37afbfc76`, `368c453aa`; merge of `main` `9d40e935e` at `001d1b67f`; report/docs `1c6e47953`; test nit-fix `19a7114c7`); merged into `main` (merge commit `a220b20cf`) |
 | Tags | none in this clone (`git describe --tags` fails) |
 
 Five commits by `uaysk` sit on `5d6aae457`, ending at `36e14f2c1`: `148ea5381`
@@ -148,9 +148,10 @@ The #15 branch `15-pascal-quantization` (merged into `main` at merge commit
   E2E unverified); see
   [docs/pascal-quantization-feasibility.md](docs/pascal-quantization-feasibility.md).
 
-The #17 branch `17-pascal-fla-gdn` (not yet merged into `main`; code commits
-`37afbfc76`, `368c453aa`, merge of `main` at `001d1b67f`, report/docs on top)
-adds:
+The #17 branch `17-pascal-fla-gdn` (merged into `main` at merge commit
+`a220b20cf`; commits `37afbfc76`..`19a7114c7`: code `37afbfc76`, `368c453aa`,
+merge of `main` at `001d1b67f`, report/docs `1c6e47953`, test nit-fix
+`19a7114c7`) adds:
 
 - **FLA/GDN sm_61 audit and guards**: offline Triton 3.6 sm_61 compile sweep
   of `vllm/model_executor/layers/fla/ops/` (2,532 shape/config rows across
@@ -401,7 +402,7 @@ environment rather than assuming a P40.
 **FLA/GDN and Qwen3.6-35B-A3B (#17):**
 
 - The FLA/GDN sm_61 compile audit (2,532 rows) found one 48 KiB violation:
-  `chunk_scaled_dot_kkt` BK=128 in fp32 mode (65,536 B). The branch adds
+  `chunk_scaled_dot_kkt` BK=128 in fp32 mode (65,536 B). The #17 commits add
   `PRE_AMPERE_MAX_SHARED_MEMORY_BYTES = 49152` + `is_pre_ampere_cuda()` in
   `fla/ops/utils.py` and a pre-Ampere `early_config_prune` keeping BK=32/64
   (post-cap max 32,768 B; CC >= 8.0 unchanged). All other audited FLA kernels
@@ -409,11 +410,13 @@ environment rather than assuming a P40.
   `chunk_delta_h`/`wy_fast` 32,768 B; `solve_tril` ≤10,240 B; `cumsum`
   24,576 B; `fused_recurrent` 256 B). Low-warp configs still spill to local
   memory.
-- Branch `17-pascal-fla-gdn` (code `37afbfc76`, `368c453aa`; merge of `main`
-  at `001d1b67f`) backports adapted `#36242` (Qwen3-Next `in_proj_ba`
-  sharding; Qwen3.5 override), `#78248` (`chunk_delta_h` 3D grid) and
-  `#74616` (`chunk_delta_h`/`chunk_o` autotune pruning), and adds the four #17
-  tests listed in §6. Not yet merged into `main`.
+- Merged into `main` at merge commit `a220b20cf` (branch `17-pascal-fla-gdn`,
+  commits `37afbfc76`..`19a7114c7`: code `37afbfc76`, `368c453aa`, merge of
+  `main` at `001d1b67f`, report/docs `1c6e47953`, test nit-fix `19a7114c7`).
+  The branch backports adapted `#36242` (Qwen3-Next `in_proj_ba` sharding;
+  Qwen3.5 override), `#78248` (`chunk_delta_h` 3D grid) and `#74616`
+  (`chunk_delta_h`/`chunk_o` autotune pruning), and adds the four #17 tests
+  listed in §6.
 - **Qwen3.6-35B-A3B recipe** (real sm_61, 8× P104-100, 2027-01-01): GPTQ-Int4
   `palmfuture/Qwen3.6-35B-A3B-GPTQ-Int4` (only routed MoE experts int4;
   everything else BF16 loaded fp16), TP=8, `--dtype half --enforce-eager

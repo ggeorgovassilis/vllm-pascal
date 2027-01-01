@@ -100,8 +100,8 @@ Check GitHub issues before starting overlapping work:
 - **#13** — Master upstream backport & model feasibility plan.
 - **#14** — MRV2 `sm_61` audit & lossless tiered KV offloading vs. TurboQuant.
 - **#15** — AWQ and `compressed-tensors` WNA16 on `sm_61`: merged on `main` in #15 (merge commit `5cd0561c4`), AWQ floor 60 with `awq_dequantize + torch.matmul` decode on CC < 7.5, adapted `dequantize.cuh` guard, `#63590` uint4 store, AWQ-backed MoE rejected < 75; compressed-tensors config floor 60 with per-scheme enforcement (WNA16 Exllama on `sm_61`, FP8/NVFP4/INT8-W8A8/W4A8-FP8 still gated), FP8 KV-cache gate 89; validated on real `sm_61` except MoE WNA16 E2E (selection only, unverified). 2026 software dequant evaluated as inert/deferred; report at `docs/pascal-quantization-feasibility.md`.
-- **#16** — Fix unreachable SWA branch / $O(N^2)$ mask in `cuda_paged_attn.py` & backport verified attention/MoE/V1 fixes.
-- **#17** — Audit FLA/GatedDeltaNet Triton kernels for 48 KiB `sm_61` & validate `Qwen3.6-35B-A3B`.
+- **#16** — Fix unreachable SWA branch / $O(N^2)$ mask in `cuda_paged_attn.py` & backport verified attention/MoE/V1 fixes. Also tracks the pre-existing `CUDA_PAGED_ATTN` hybrid-GDN decode bug on `sm_61` found in #17: fix virtual kernel-block splitting for Mamba-aligned 272/544 block sizes in `cuda_paged_attn.py` or default hybrid GDN models to `TRITON_ATTN` on CC < 8.0.
+- **#17** — FLA/GatedDeltaNet Triton kernels for 48 KiB `sm_61` & `Qwen3.6-35B-A3B` validation: merged on `main` in #17 (merge commit `a220b20cf`), FLA/GDN 48 KiB audit+guards (`chunk_scaled_dot_kkt` BK=128 fp32 over 48 KiB, pre-Ampere prune), backports `#36242`/`#78248`/`#74616`, Qwen3.6-35B-A3B `sm_61` validated recipe (GPTQ-Int4, TP=8, `--attention-backend TRITON_ATTN` required, prefix caching align, tool/reasoning parsers); report at `docs/pascal-fla-gdn-feasibility.md`.
 - **#18** — RAM offloading, MoE expert offloading & storage streaming feasibility spike.
 - **#19** — Evidence-based spikes for `Qwen4-35B-A3B`, `NemoChonk-Nano-95B-A7B`, `Muse-Glimmer-1.5-30B`.
 
