@@ -14,7 +14,10 @@ writing (untracked).
 
 Branch `18-pascal-offload-feasibility` adds the following commits on top of
 `main` (`69c820bee`, which already contains the #2 256K-context work through
-`553ffa3f0`/`8b74299f5`). The work is not merged into `main`.
+`553ffa3f0`/`8b74299f5`). The work is merged into `main` at merge commit
+`a51c34443` (branch tip `39dd57346`; this doc-sync commit follows the merge).
+The table below lists the six code/tool commits; docs and review follow-ups
+(`7cb2e393c`, `eaacafe41`, `39dd57346`) are on the same branch.
 
 | Commit | Subject | Effect |
 |---|---|---|
@@ -32,12 +35,13 @@ Images built on `frankenrig` for this spike:
 | `vllm-pascal:18-offload` | `1c26e4e62` | dense, granite and Qwen2.5-7B benchmark rows |
 | `vllm-pascal:18-offload-moefix` | `d00d3119a` | Qwen1.5-MoE benchmark rows (adds the fixed-length tuple annotation fix; shared-expert `moe_forward_shared` otherwise fails at startup) |
 
-**Stale-image warning:** `vllm-pascal:5-sm61` on `frankenrig` was built from
-`bf7289df1` (#12) and **predates the #2 eager-compile fixes** that are already
-in this branch's base. On sm_61 it reports
+**Stale-image warning:** images built before the #2 merge (e.g. `bf7289df1`
+(#12)) **predate the #2 eager-compile fixes** that are already in `main`. On
+sm_61 such an image reports
 `current_platform.get_compile_backend() == "inductor"` and TP=8 startup fails
-with `GPUTooOldForTriton`. **Rebuild `vllm-pascal:5-sm61` from this branch or
-`main` before using it for Pascal offload work.**
+with `GPUTooOldForTriton`. **Rebuild `vllm-pascal:5-sm61` from `main` before
+using it for Pascal offload work**; the `5-sm61` tag on `frankenrig` is
+rebuilt from `main` after the #18 merge.
 
 Validation ran before `18-offload` existed, using `vllm-pascal:2-sm61-256k` /
 `-test` (built from `553ffa3f0`) with the five branch runtime files bind-mounted
@@ -547,8 +551,9 @@ without PLE; with W4A16 (~18 GB) it fits VRAM resident → **go for #17/#15**.
   62 GiB host at both TP=1 and TP=8 (post-load re-pinning + non-pinned copies +
   torch cached pinned blocks). Pageable and partial-layer pinned variants are
   workable.
-- **`vllm-pascal:5-sm61` on frankenrig is stale pre-#2** (built from
-  `bf7289df1`); rebuild from this branch or `main` before reusing it.
+- **`vllm-pascal:5-sm61` images built before the #2 merge** (e.g.
+  `bf7289df1`) are stale pre-#2; rebuild from `main` before reusing them (the
+  frankenrig `5-sm61` tag is rebuilt from `main` after the #18 merge).
 - **`docker/scripts/precompiled_wheel.py` / `build_pascal.sh --precompiled`
   fails on a non-git build context**: the `wheel-precompiled` stage does not set
   `SETUPTOOLS_SCM_PRETEND_VERSION` (unlike `csrc-build`), so setuptools-scm

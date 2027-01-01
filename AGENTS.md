@@ -15,8 +15,9 @@ merged upstream.
 | GitHub parent | <https://github.com/uaysk/vllm-pascal> |
 | Upstream | <https://github.com/vllm-project/vllm> |
 | Fork base | `5d6aae457` — upstream vLLM through ~March 2026 |
-| HEAD (`main`) | `69c820bee` "docs: mark #2 256K-context branch as merged into main" |
+| HEAD (`main`) | `a51c34443` "Merge Pascal sm_61 RAM/MoE offload and storage streaming feasibility spike (#18)" |
 | `#2` branch | `2-sm61-256k-context` (code commits `176e0d040`, `736ba6f39`, `553ffa3f0` + docs commits starting at `45a70869f`); merged into `main` (code+docs range `176e0d040`..`45a70869f`; main tip `69c820bee`) |
+| `#18` branch | `18-pascal-offload-feasibility` (commits `9ec9e8798`..`39dd57346`, incl. Batch 1 offloader backports, adapted `#62054`, `torch_utils.py` fixes, `tools/pascal_offload_bench/`); merged into `main` (merge commit `a51c34443`) |
 | Tags | none in this clone (`git describe --tags` fails) |
 
 Five commits by `uaysk` sit on `5d6aae457`, ending at `36e14f2c1`: `148ea5381`
@@ -88,7 +89,7 @@ All changes are in `5d6aae457..36e14f2c1` (44 files, +2846/−149):
 
 Follow-up Pascal work merged into `main` after `36e14f2c1` is in
 `36e14f2c1..f639b496e` (#6–#12: sm_61 shared-memory guards, cu126 torch stack,
-Docker recipe). The `main` tip is now `69c820bee`, which includes the #2 branch
+Docker recipe). The `main` tip after #2 was `69c820bee`, which includes the #2 branch
 `2-sm61-256k-context` (code commits `176e0d040`, `736ba6f39`, `553ffa3f0` +
 docs `45a70869f`, `8b74299f5`, `69c820bee`); the #2 changes add:
 
@@ -109,8 +110,9 @@ New public entry points:
 - `AttentionBackendEnum.CUDA_PAGED_ATTN` (backend name `CUDA_PAGED_ATTN`).
 - `NoRepeatNGramLogitsProcessor` / `MinerULogitsProcessor` builtin logits processor.
 
-The #18 spike branch `18-pascal-offload-feasibility` (not merged into `main`)
-adds the Batch 1 offloader backports (`#37699`, `#37178`, `#40432`, `#54975`),
+The #18 spike branch `18-pascal-offload-feasibility` (merged into `main` at
+merge commit `a51c34443`) adds the Batch 1 offloader backports (`#37699`,
+`#37178`, `#40432`, `#54975`),
 an adapted `#62054` host-resident sorted MoE path, two `torch_utils.py`
 custom-op annotation fixes (`-> None` and fixed-length tuple returns), and the
 `tools/pascal_offload_bench/` benchmark harness; see
@@ -261,8 +263,9 @@ environment rather than assuming a P40.
   sequential, 18–29 MB/s random 4K QD1, no NVMe) for both general
   `mode="disk"` and upstream PLE `disk_offload`; revisit on NVMe + a model that
   exceeds RAM.
-- `vllm-pascal:5-sm61` on frankenrig predates the #2 eager-compile fixes
-  (`bf7289df1`); rebuild it from this branch/`main` before use.
+- Images built before the #2 merge (e.g. `bf7289df1`) predate the #2
+  eager-compile fixes; rebuild `vllm-pascal:5-sm61` from `main` before use
+  (the frankenrig `5-sm61` tag is being rebuilt from `main` separately).
 - Measured tables, model-by-model go/no-go envelopes (#13/#19) and gaps:
   [docs/pascal-offload-feasibility.md](docs/pascal-offload-feasibility.md).
 

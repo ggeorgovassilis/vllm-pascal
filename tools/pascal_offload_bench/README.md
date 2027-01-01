@@ -16,9 +16,8 @@ host-resident MoE sorted path and the `torch_utils.py` `-> None` custom-op
 registration fix) and **`vllm-pascal:18-offload-moefix`** (`d00d3119a`, adds
 the fixed-length tuple custom-op fix required by the Qwen1.5-MoE phase-2
 rows). The harness default is the canonical recipe tag
-**`vllm-pascal:5-sm61`**; rebuild it from this branch or `main` at
-**>= `d00d3119a`** before running (older `5-sm61` images also predate the #2
-eager-compile fixes):
+**`vllm-pascal:5-sm61`**; rebuild it from `main` at **>= `d00d3119a`** before
+running (older `5-sm61` images also predate the #2 eager-compile fixes):
 
 ```bash
 docker build -f docker/Dockerfile.pascal -t vllm-pascal:5-sm61 .
