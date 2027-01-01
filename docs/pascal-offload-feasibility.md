@@ -217,9 +217,10 @@ Validation on real sm_61 (`frankenrig`, 2027-01-01):
   `#67332` (open UVA pointer re-offload check; adopt when merged).
 - **Track only / not applicable now:** `#67136` (online NVFP4, Blackwell),
   `#59958`/`#62847`/`#66464`/`#66941` (Qwen4Exp PLE/Engram, model absent),
-  `#75967` (Nemotron Shortcut, model absent), `#51710` and `#66372` (open,
-  large), `#73994`, `#77956` (no-UVA only), `#57215` (XPU), `#64670` (no
-  target in fork), `#78141` (KV-offload FS, belongs with #14),
+  `#75967` and `#72056` (Nemotron Shortcut: MoE workspace/fusion during expert
+  offload and GDP/SDSA setup; NVFP4 serving; model absent), `#51710` and
+  `#66372` (open, large), `#73994`, `#77956` (no-UVA only), `#57215` (XPU),
+  `#64670` (no target in fork), `#78141` (KV-offload FS, belongs with #14),
   `#66467`/`#63666` (RFC issues, not PRs).
 
 ## 4. Benchmark results

@@ -5,7 +5,10 @@
 # benchmarks it with `vllm bench serve` from the same image, capturing server
 # logs, nvidia-smi VRAM and the bench result JSON. Validated on frankenrig
 # (8x P104-100 8 GB, CC 6.1, 4 CPUs, 62 GiB host RAM, PCIe Gen1 x4) with the
-# branch image `vllm-pascal:18-offload` (branch 18-pascal-offload-feasibility).
+# historical #18 branch images `vllm-pascal:18-offload` (1c26e4e62) and
+# `vllm-pascal:18-offload-moefix` (d00d3119a). The default `vllm-pascal:5-sm61`
+# is the canonical Docker recipe tag; rebuild it from this branch or `main`
+# (>= d00d3119a) before use (older images fail the Qwen1.5-MoE phase-2 rows).
 #
 # See README.md in this directory for the scenario matrix; measured results are
 # in the ticket #18 issue comments.
@@ -24,22 +27,27 @@
 # MODEL is a directory under $MODELS (mounted at /models:ro).
 #
 # Environment:
-#   IMG           docker image            (default vllm-pascal:18-offload)
+#   IMG           docker image            (default vllm-pascal:5-sm61; rebuild
+#                                         from branch/main >= d00d3119a;
+#                                         historical spike images:
+#                                         vllm-pascal:18-offload (1c26e4e62),
+#                                         vllm-pascal:18-offload-moefix
+#                                         (d00d3119a))
 #   MODELS        host model directory    (default /data/models)
-#   BENCH_DIR     logs/results root       (default /home/george/al18-bench)
+#   BENCH_DIR     logs/results root       (default $HOME/al18-bench)
 #   MIN_FREE_GB   require this much free space on $MODELS before each run
 #                                         (default 8)
 set -u
 
-IMG="${IMG:-vllm-pascal:18-offload}"
+IMG="${IMG:-vllm-pascal:5-sm61}"
 MODELS="${MODELS:-/data/models}"
-BENCH_DIR="${BENCH_DIR:-/home/george/al18-bench}"
+BENCH_DIR="${BENCH_DIR:-${HOME}/al18-bench}"
 LOGDIR="$BENCH_DIR/logs"
 RESDIR="$BENCH_DIR/results"
 MIN_FREE_GB="${MIN_FREE_GB:-8}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-usage() { sed -n '2,32p' "$0"; }
+usage() { sed -n '2,/^set -u/p' "$0" | sed '$d'; }
 
 # ----------------------------------------------------------------------------
 # run: one server + client benchmark scenario

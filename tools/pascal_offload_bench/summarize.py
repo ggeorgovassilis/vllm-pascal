@@ -10,11 +10,27 @@ BENCH_DIR/results/<tag>.json produced by pascal_offload_bench.sh run/matrix.
 import json
 import os
 import re
+import shlex
 import sys
 
 
+def split_q(text):
+    """Split a line written by `printf '%q'` (fallback to whitespace)."""
+    try:
+        return shlex.split(text)
+    except ValueError:
+        return text.split()
+
+
 def parse_cmd(path):
-    info = {"serve_args": [], "model": "", "gpus": "", "util": "", "bench": {}}
+    info = {
+        "serve_args": [],
+        "extra_env": [],
+        "model": "",
+        "gpus": "",
+        "util": "",
+        "bench": {},
+    }
     if not os.path.exists(path):
         return info
     with open(path) as f:
@@ -30,7 +46,19 @@ def parse_cmd(path):
                     k, _, v = kv.partition("=")
                     info["bench"][k] = v
             elif line.startswith("SERVE_ARGS:"):
-                info["serve_args"] = line.split(":", 1)[1].split()
+                info["serve_args"] = split_q(line.split(":", 1)[1])
+            elif line.startswith("EXTRA_ENV:"):
+                tokens = split_q(line.split(":", 1)[1])
+                i = 0
+                while i < len(tokens):
+                    tok = tokens[i]
+                    if tok in ("-e", "--extra-env"):
+                        i += 1
+                        if i < len(tokens):
+                            info["extra_env"].append(tokens[i])
+                    elif tok and "=" in tok:
+                        info["extra_env"].append(tok)
+                    i += 1
     return info
 
 
@@ -120,22 +148,6 @@ def parse_vram(path):
     return f"{len(used)}x{max(used)}MiB"
 
 
-def parse_vram_peak(path):
-    if not os.path.exists(path):
-        return ""
-    used = []
-    with open(path) as f:
-        for line in f:
-            parts = [p.strip() for p in line.split(",")]
-            if len(parts) >= 2:
-                m = re.match(r"(\d+)\s*MiB", parts[1])
-                if m and int(m.group(1)) > 100:
-                    used.append(int(m.group(1)))
-    if not used:
-        return ""
-    return f"max={max(used)}MiB"
-
-
 def parse_result(path):
     if not os.path.exists(path):
         return None
@@ -198,7 +210,10 @@ def describe_flags(info):
     if backend is None:
         parts.append("resident")
     elif backend == "uva":
-        parts.append(f"UVA {offload_gb}GiB" + (" experts" if "experts" in offload_params else ""))
+        p = f"UVA {offload_gb}GiB"
+        if offload_params:
+            p += " " + " ".join(offload_params)
+        parts.append(p)
     elif backend == "prefetch":
         p = f"Prefetch g{group}/n{num}/s{step}"
         if offload_params:
@@ -206,6 +221,8 @@ def describe_flags(info):
         parts.append(p)
     else:
         parts.append(backend)
+    for env in info.get("extra_env", []):
+        parts.append(f"env:{env}")
     return tp, " ".join(parts)
 
 

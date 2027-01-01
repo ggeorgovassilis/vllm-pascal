@@ -8,11 +8,25 @@ against it, records server logs / VRAM / result JSON, and removes both
 containers.
 
 Validated on **`frankenrig`** (8× P104-100 8 GB, CC 6.1, 4 CPUs, 62 GiB host
-RAM, PCIe Gen1 ×4 per GPU ~0.81 GB/s H2D, SATA SSD `/data` ~0.52 GB/s) with
-the branch image **`vllm-pascal:18-offload`** built from
-`18-pascal-offload-feasibility` (`1c26e4e62`, includes the Batch 1 offloader
-backports, the adapted `#62054` host-resident MoE sorted path and the
-`torch_utils.py` `-> None` custom-op registration fix).
+RAM, PCIe Gen1 ×4 per GPU ~0.81 GB/s H2D, SATA SSD `/data` ~0.52 GB/s).
+The #18 spike used two historical branch images:
+**`vllm-pascal:18-offload`**
+(`1c26e4e62`, includes the Batch 1 offloader backports, the adapted `#62054`
+host-resident MoE sorted path and the `torch_utils.py` `-> None` custom-op
+registration fix) and **`vllm-pascal:18-offload-moefix`** (`d00d3119a`, adds
+the fixed-length tuple custom-op fix required by the Qwen1.5-MoE phase-2
+rows). The harness default is the canonical recipe tag
+**`vllm-pascal:5-sm61`**; rebuild it from this branch or `main` at
+**>= `d00d3119a`** before running (older `5-sm61` images also predate the #2
+eager-compile fixes):
+
+```bash
+docker build -f docker/Dockerfile.pascal -t vllm-pascal:5-sm61 .
+```
+
+To rerun against the historical spike images instead, set
+`IMG=vllm-pascal:18-offload-moefix` (Qwen1.5-MoE rows) or
+`IMG=vllm-pascal:18-offload` (dense and granite phase-1 rows).
 
 ## Files
 
@@ -27,17 +41,18 @@ On the benchmark host (frankenrig; needs Docker, `curl`, `nvidia-smi` and the
 model checkpoints under `/data/models`):
 
 ```bash
-export IMG=vllm-pascal:18-offload
+# Rebuild the default image from branch/main HEAD >= d00d3119a first (see above)
+export IMG=vllm-pascal:5-sm61
 export MODELS=/data/models
-export BENCH_DIR=/home/george/al18-bench
+export BENCH_DIR=$HOME/al18-bench
 
 # Entire matrix (phase1 = local checkpoints, phase2 = downloaded Qwen2.5-7B and
 # Qwen1.5-MoE; run only when those downloads completed cleanly):
 tools/pascal_offload_bench/pascal_offload_bench.sh matrix phase1
 tools/pascal_offload_bench/pascal_offload_bench.sh matrix phase2
 
-# Qwen1.5-MoE scenarios need branch HEAD >= d00d3119a (see below); the #18 run
-# used a separate image tag for them:
+# Qwen1.5-MoE scenarios need branch HEAD >= d00d3119a (see above). A rebuilt
+# vllm-pascal:5-sm61 works as-is; the #18 run used this separate historical tag:
 IMG=vllm-pascal:18-offload-moefix tools/pascal_offload_bench/pascal_offload_bench.sh \
   matrix qmoe-tp8-base qmoe-tp8-uva qmoe-tp8-pref qmoe-tp8-base-c4 \
   qmoe-tp8-uva-c4 qmoe-tp8-pref-c4 qmoe-tp1-resident qmoe-tp1-uva qmoe-tp1-pref
@@ -47,7 +62,7 @@ tools/pascal_offload_bench/pascal_offload_bench.sh matrix granite-uva q3b-base
 tools/pascal_offload_bench/pascal_offload_bench.sh run \
   --tag q3b-uva1 --port 18201 --gpus device=0 \
   --model Qwen2.5-3B-Instruct --name q3b --util 0.90 \
-  --offload-backend uva --cpu-offload-gb 1
+  -- --offload-backend uva --cpu-offload-gb 1
 
 # Markdown summary table (reads $BENCH_DIR/logs and $BENCH_DIR/results):
 tools/pascal_offload_bench/pascal_offload_bench.sh summarize
@@ -62,7 +77,7 @@ tools/pascal_offload_bench/pascal_offload_bench.sh summarize
 
 Outputs (under `$BENCH_DIR`):
 
-- `logs/<tag>.cmd` — image, model, GPUs, util, bench parameters and serve flags
+- `logs/<tag>.cmd` — image, model, GPUs, util, bench parameters, extra env and serve flags
 - `logs/<tag>.status` — `health_ok`, `startup_seconds`, `client_rc`, `bench_seconds`
 - `logs/<tag>.server.log` — full server log (offloader/attention/MoE/KV lines, errors)
 - `logs/<tag>.client.log` — `vllm bench serve` stdout/stderr
