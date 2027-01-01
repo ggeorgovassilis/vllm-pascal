@@ -15,10 +15,10 @@ merged upstream.
 | GitHub parent | <https://github.com/uaysk/vllm-pascal> |
 | Upstream | <https://github.com/vllm-project/vllm> |
 | Fork base | `5d6aae457` — upstream vLLM through ~March 2026 |
-| HEAD (`main`) | `e104c7d2e` "agent" (includes `451df200d` docs: record vllm-pascal:5-sm61 rebuild from merged main (#18)) |
+| HEAD (`main`) | `5cd0561c4` "Merge Pascal sm_61 AWQ/WNA16 quantization unlock and feasibility report (#15)" (includes `e104c7d2e` "agent", #15 commits `3f3087d1e`..`ed0235847`, and `451df200d` docs: record vllm-pascal:5-sm61 rebuild from merged main (#18)) |
 | `#2` branch | `2-sm61-256k-context` (code commits `176e0d040`, `736ba6f39`, `553ffa3f0` + docs commits starting at `45a70869f`); merged into `main` (code+docs range `176e0d040`..`45a70869f`; main tip `69c820bee`) |
 | `#18` branch | `18-pascal-offload-feasibility` (commits `9ec9e8798`..`39dd57346`, incl. Batch 1 offloader backports, adapted `#62054`, `torch_utils.py` fixes, `tools/pascal_offload_bench/`); merged into `main` (merge commit `a51c34443`) |
-| `#15` branch | `15-pascal-quantization` (code `3f3087d1e`, docs `cbfb4d9b0`); not merged into `main` |
+| `#15` branch | `15-pascal-quantization` (commits `3f3087d1e`..`ed0235847`: code `3f3087d1e`, report `cbfb4d9b0`, docs `ed0235847`); merged into `main` (merge commit `5cd0561c4`) |
 | Tags | none in this clone (`git describe --tags` fails) |
 
 Five commits by `uaysk` sit on `5d6aae457`, ending at `36e14f2c1`: `148ea5381`
@@ -61,9 +61,8 @@ Top level:
 The MkDocs documentation tree (`mkdocs.yaml`, `examples/`, `benchmarks/`,
 `.buildkite/`, `.gemini/`) was removed from this fork as non-runtime paths;
 `docs/` retains the README logo assets, the #18 offload feasibility report
-(`docs/pascal-offload-feasibility.md`) and, on the `15-pascal-quantization`
-branch, the #15 quantization feasibility report
-(`docs/pascal-quantization-feasibility.md`).
+(`docs/pascal-offload-feasibility.md`) and the #15 quantization feasibility
+report (`docs/pascal-quantization-feasibility.md`).
 
 Inside `vllm/`:
 
@@ -85,7 +84,7 @@ All changes are in `5d6aae457..36e14f2c1` (44 files, +2846/−149):
 - **Attention selection**: on CC < 8.0 prefer `CUDA_PAGED_ATTN` → `TRITON_ATTN` (non-MLA) or `TRITON_MLA` (MLA); new `CudaPagedAttentionBackend` supports CC >= 6.0.
 - **Attention ops**: SDPA fallbacks on CC 6.x; Triton loops drop `loop_unroll_factor` to cut shared memory; fp16 uses float32 accumulation/output below 8.0.
 - **Sampling**: skip Triton top-k/top-p on CC < 8.0 (torch sort); register `NoRepeatNGramLogitsProcessor` (alias `MinerULogitsProcessor`).
-- **Quantization compat**: lazy per-method imports; lower min capability to 60 for bitsandbytes/GPTQ/WNA16; MoE WNA16 fast path needs CC >= 7.0.
+- **Quantization compat**: lazy per-method imports; lower min capability to 60 for bitsandbytes/GPTQ/WNA16; MoE WNA16 fast path needs CC >= 7.0 (extended by the #15 additions below).
 - **Torch/runtime shims**: `torch.accelerator` shim, custom-op schema fallback, rotary/RMSNorm native fallbacks, POSIX-fd memory handle.
 - **Models**: Qwen3, Qwen3-Next, Qwen3.5, Qwen3-ASR-realtime, Whisper-causal adaptations; register `Qwen3_5ForCausalLM`/`Qwen3_5MoeForCausalLM`.
 - **Realtime/speech, bf16 packing, docs**: cumulative re-decode and isolated-chunk paths; `__halves2bfloat162` bf16 packing for CUDA 12.2; README/docs/demo/tests.
@@ -121,8 +120,9 @@ custom-op annotation fixes (`-> None` and fixed-length tuple returns), and the
 `tools/pascal_offload_bench/` benchmark harness; see
 [docs/pascal-offload-feasibility.md](docs/pascal-offload-feasibility.md).
 
-The #15 branch `15-pascal-quantization` (not merged into `main`; code
-`3f3087d1e`, docs `cbfb4d9b0`) adds:
+The #15 branch `15-pascal-quantization` (merged into `main` at merge commit
+`5cd0561c4`; commits `3f3087d1e`..`ed0235847`: code `3f3087d1e`, report
+`cbfb4d9b0`, docs `ed0235847`) adds:
 
 - **AWQ on sm_61**: `AWQConfig` floor 75 → 60; `AWQLinearMethod.apply` routes
   CC < 7.5 (and unknown capability) decode batches through
@@ -149,8 +149,8 @@ The #15 branch `15-pascal-quantization` (not merged into `main`; code
 ## 5. Documentation index
 
 The MkDocs documentation tree (`mkdocs.yaml`) has been removed from this fork;
-`docs/` keeps the README logo assets and the #18 report, plus the #15 report on
-the `15-pascal-quantization` branch. The remaining in-repo documentation is:
+`docs/` keeps the README logo assets and the #18 and #15 reports. The remaining
+in-repo documentation is:
 
 | Path | Covers |
 |---|---|
@@ -303,7 +303,7 @@ environment rather than assuming a P40.
 
 **Quantization (#15):**
 
-- On the `15-pascal-quantization` branch (not merged into `main`), AWQ dense
+- On `main` (merged at `5cd0561c4`), AWQ dense
   (config floor 60) works on sm_61 via `ops.awq_dequantize + torch.matmul` for
   CC < 7.5 decode batches; the CUDA part is the `#63590` 16-byte `uint4` store
   plus a `dequantize.cuh` guard lowered to `__CUDA_ARCH__ < 530` (the Turing+
