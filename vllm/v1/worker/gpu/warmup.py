@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
+from array import array
 from collections.abc import Callable
 from typing import Any
 
@@ -77,7 +78,9 @@ def warmup_kernels(
     new_reqs = [
         NewRequestData.from_request(
             Request(req_ids[i], prompt_token_ids, sampling_params, pooling_params),
-            block_ids=tuple(_alloc_blocks(n) for n in prefill_block_counts),
+            packed_block_ids=tuple(
+                array("i", _alloc_blocks(n)) for n in prefill_block_counts
+            ),
             prefill_token_ids=prompt_token_ids,
         )
         for i in range(num_reqs)

@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
 import itertools
+from array import array
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal, overload
@@ -54,30 +55,49 @@ class KVCacheBlocks:
     def get_block_ids(
         self,
         allow_none: Literal[False] = False,
+        *,
+        packed: Literal[False] = False,
     ) -> tuple[list[int], ...]: ...
 
     @overload
     def get_block_ids(
         self,
         allow_none: Literal[True] = True,
+        *,
+        packed: Literal[False] = False,
     ) -> tuple[list[int], ...] | None: ...
+
+    @overload
+    def get_block_ids(
+        self,
+        allow_none: Literal[False] = False,
+        *,
+        packed: Literal[True],
+    ) -> "tuple[array[int], ...]": ...
 
     def get_block_ids(
         self,
         allow_none: bool = False,
-    ) -> tuple[list[int], ...] | None:
+        *,
+        packed: bool = False,
+    ) -> "tuple[list[int], ...] | tuple[array[int], ...] | None":
         """
         Converts the KVCacheBlocks instance to block_ids.
 
+        Args:
+            allow_none: Return None when every selected group is empty.
+            packed: Return int32 arrays instead of lists.
+
         Returns:
-            tuple[list[int], ...]: A tuple of lists where:
+            A tuple of lists (or arrays) where:
                 - the outer tuple corresponds to KV cache groups
                 - each inner list contains the block_ids of the blocks in that
                   group
         """
         if allow_none and all(len(group) == 0 for group in self.blocks):
             return None
-        return tuple([blk.block_id for blk in group] for group in self.blocks)
+        block_ids = tuple([blk.block_id for blk in group] for group in self.blocks)
+        return tuple(array("i", ids) for ids in block_ids) if packed else block_ids
 
     def get_unhashed_block_ids(self) -> list[int]:
         """Get block_ids of unhashed blocks from KVCacheBlocks instance."""

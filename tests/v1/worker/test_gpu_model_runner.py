@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
+from array import array
+
 import numpy as np
 import pytest
 import torch
@@ -138,7 +140,7 @@ def _schedule_new_request(*req_ids: str) -> SchedulerOutput:
                 mm_features=[],
                 sampling_params=SamplingParams(),
                 pooling_params=None,
-                block_ids=([0],),
+                packed_block_ids=(array("i", [0]),),
                 num_computed_tokens=0,
                 lora_request=None,
             )
