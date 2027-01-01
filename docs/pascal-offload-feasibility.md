@@ -12,8 +12,8 @@ writing (untracked).
 
 ## 1. Scope, branch and images
 
-Branch `18-pascal-offload-feasibility` adds six commits on top of `main`
-(`69c820bee`, which already contains the #2 256K-context work through
+Branch `18-pascal-offload-feasibility` adds the following commits on top of
+`main` (`69c820bee`, which already contains the #2 256K-context work through
 `553ffa3f0`/`8b74299f5`). The work is not merged into `main`.
 
 | Commit | Subject | Effect |

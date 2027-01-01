@@ -15,8 +15,8 @@ merged upstream.
 | GitHub parent | <https://github.com/uaysk/vllm-pascal> |
 | Upstream | <https://github.com/vllm-project/vllm> |
 | Fork base | `5d6aae457` — upstream vLLM through ~March 2026 |
-| HEAD (`main`) | `8b74299f5` "docs: correct sm_61 256K branch and commit references (#2)" |
-| `#2` branch | `2-sm61-256k-context` (code commits `176e0d040`, `736ba6f39`, `553ffa3f0` + docs commits starting at `45a70869f`); merged into `main` (tip `8b74299f5`) |
+| HEAD (`main`) | `69c820bee` "docs: mark #2 256K-context branch as merged into main" |
+| `#2` branch | `2-sm61-256k-context` (code commits `176e0d040`, `736ba6f39`, `553ffa3f0` + docs commits starting at `45a70869f`); merged into `main` (code+docs range `176e0d040`..`45a70869f`; main tip `69c820bee`) |
 | Tags | none in this clone (`git describe --tags` fails) |
 
 Five commits by `uaysk` sit on `5d6aae457`, ending at `36e14f2c1`: `148ea5381`
@@ -88,8 +88,9 @@ All changes are in `5d6aae457..36e14f2c1` (44 files, +2846/−149):
 
 Follow-up Pascal work merged into `main` after `36e14f2c1` is in
 `36e14f2c1..f639b496e` (#6–#12: sm_61 shared-memory guards, cu126 torch stack,
-Docker recipe). The #2 branch `2-sm61-256k-context` (now merged into `main`;
-code commits through `553ffa3f0`; docs from `45a70869f`) adds:
+Docker recipe). The `main` tip is now `69c820bee`, which includes the #2 branch
+`2-sm61-256k-context` (code commits `176e0d040`, `736ba6f39`, `553ffa3f0` +
+docs `45a70869f`, `8b74299f5`, `69c820bee`); the #2 changes add:
 
 - **Long-context attention routing and bounded fallbacks**: Pascal
   `context_attention_fwd` runs the sm_61-tiled Triton `_fwd_kernel` when the
