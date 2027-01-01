@@ -328,7 +328,34 @@ Validated on frankenrig (8× P104-100, CC 6.1) from `/home/george/v15-src` at
   `sha256:2c70924cf4f64d56fcb10f74a3911f9ad99df5036aafc45074efb7a3034e8c49`,
   installed vllm `0.1.dev14640+gcbfb4d9b0.d20270101`, torch `2.10.0+cu126`,
   CUDA 12.6. The canonical `vllm-pascal:5-sm61` (`d528e73d08cd`) and
-  `5-sm61-test` (`48bb923bd24c`) images were left untouched.
+  `5-sm61-test` (`48bb923bd24c`) images were left untouched during this
+  pre-merge validation (see the post-merge rebuild below).
+- **Post-merge canonical rebuild:** after merging #15 (`5cd0561c4`), the
+  canonical `vllm-pascal:5-sm61` on frankenrig was rebuilt from merged `main`
+  at `5cd0561c4` using the precompiled path with native key
+  `sha256-c2b96af3f3190fed` (the #15 extension artifact
+  `ghcr.io/ggeorgovassilis/vllm-pascal-extension:sha256-c2b96af3f3190fed`;
+  the `main` key before #15 was `sha256-4e0c48917aa8f454`). New image ID
+  `8c268d3f0fb6`
+  (`sha256:8c268d3f0fb634d6d8fe48fa2ff315c2a14a0a74a50097aaca29080aaf872c02`),
+  created 2027-01-01T14:47:07Z, label
+  `org.opencontainers.image.revision=5cd0561c44937ea572862587a49c5cf747b0d048`,
+  installed vllm `0.1.dev14642+g5cd0561c4.d20270101`, built from `main` at
+  `5cd0561c4`.
+  - The superseded old `vllm-pascal:5-sm61` image `d528e73d08cd` (built from
+    `a51c34443`, the #18 merge) is no longer present in the local store; the
+    Docker/containerd image store dropped it when the tag moved (no explicit
+    prune).
+  - `vllm-pascal:5-sm61-test` was left unchanged at `48bb923bd24c` (pre-#15
+    build); `vllm-pascal:15-sm61-test` (`2c70924cf4f6`) remains the
+    #15-branch validated test image.
+  - Build was precompiled, ccache not re-entered; build log on frankenrig
+    `/home/george/v15-validation/merged-main-build.log`, smoke log
+    `/home/george/v15-validation/merged-main-smoke.log`.
+  - Smoke inside the new image on P104-100: GPU `NVIDIA P104-100` CC `(6,1)`,
+    `torch 2.10.0+cu126`, `compile_backend: eager`,
+    `torch.ops._C.awq_dequantize` exists and a small `awq_dequantize` call on
+    real P104-100 returned finite fp16 output `(128, 512)`.
 - **Tests:**
   - `pytest -q tests/model_executor/test_pascal_quantization_gating.py` →
     **42 passed, 0 skipped** (including
@@ -817,7 +844,8 @@ unlock is separate and recorded in §2.6. The prototypes are scoped so they can
 be validated on `frankenrig` (8× P104-100, real sm_61) with a test image built
 from `main` (which includes #15 at `5cd0561c4`); the frankenrig
 `vllm-pascal:5-sm61` image must be rebuilt from `main` as documented in #18,
-not reused if stale.
+not reused if stale (it has since been rebuilt from merged `main` at
+`5cd0561c4`; see §2.6.3).
 
 ### 5.1 P1 — software block-FP8→FP16 linear and routed-expert path (Qwen4 FP8)
 
@@ -938,6 +966,7 @@ not reused if stale.
 | #15 implementation | `15-pascal-quantization`: commits `3f3087d1e`..`ed0235847` (code `3f3087d1e`, report `cbfb4d9b0`, docs `ed0235847`), based on `main` `e104c7d2e`; merged into `main` at merge commit `5cd0561c4`; worktree `.worktrees/15-pascal-quantization` |
 | #15 implementation citations | `vllm/model_executor/layers/quantization/awq.py:74-79`, `:113-130`, `:286-300`; `vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors.py:116-121`, `:601-614`, `:946-961`; `vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe.py:129-284`; `vllm/model_executor/layers/quantization/moe_wna16.py:66-88`, `:155-170`; `csrc/quantization/awq/dequantize.cuh:18-24`; `csrc/quantization/awq/gemm_kernels.cu:351-401` |
 | #15 validation (build, tests, e2e) | native key `sha256-c2b96af3f3190fed`; extension image `ghcr.io/ggeorgovassilis/vllm-pascal-extension:sha256-c2b96af3f3190fed`; test image `vllm-pascal:15-sm61-test` (`sha256:2c70924cf4f64d56...`); `tests/model_executor/test_pascal_quantization_gating.py` → 42 passed, 0 skipped; `tests/kernels/quantization/test_awq.py` → 18 passed, 1 skipped; e2e AWQ/compressed-tensors WNA16 dense results in §2.6.3 |
+| #15 merged-main rebuild (post-merge) | canonical `vllm-pascal:5-sm61` rebuilt from merged `main` at `5cd0561c4` (ID `8c268d3f0fb6`, vllm `0.1.dev14642+g5cd0561c4.d20270101`, native key `sha256-c2b96af3f3190fed`, precompiled; superseded `d528e73d08cd` dropped by Docker/containerd when the tag moved); smoke on real P104-100 in §2.6.3; frankenrig logs `/home/george/v15-validation/merged-main-build.log`, `/home/george/v15-validation/merged-main-smoke.log` |
 | #15 validation artifacts (frankenrig, not committed) | `/home/george/v15-validation/` (`precompiled-build.log`, `test-image-build.log`, `smoke.log`, `gating-test.log`, `test-awq.log`, `real-platform-check.log`, `real-moe-check.log`, `e2e-awq.log`, `e2e-wna16.log`); source `/home/george/v15-src` at `cbfb4d9b0`; models `/home/george/v15-models` |
 | Global capability gate | `vllm/config/vllm.py:494-525` |
 | Config/scheme/kernel floors | §2.2–§2.3 citations; `vllm/model_executor/layers/quantization/__init__.py:103-138`; `vllm/model_executor/kernels/linear/__init__.py:127-148`, `:335-358` |

@@ -41,7 +41,11 @@ sm_61 such an image reports
 `current_platform.get_compile_backend() == "inductor"` and TP=8 startup fails
 with `GPUTooOldForTriton`. **Rebuild `vllm-pascal:5-sm61` from `main` before
 using it for Pascal offload work**; the `5-sm61` tag on `frankenrig` was
-rebuilt from merged `main` (`a51c34443`) on 2027-01-01.
+rebuilt from merged `main` (`a51c34443`) on 2027-01-01 and again from merged
+`main` at `5cd0561c4` after #15 (image `8c268d3f0fb6`, native key
+`sha256-c2b96af3f3190fed`; see
+[docs/pascal-quantization-feasibility.md](pascal-quantization-feasibility.md)
+§2.6.3).
 
 Validation ran before `18-offload` existed, using `vllm-pascal:2-sm61-256k` /
 `-test` (built from `553ffa3f0`) with the five branch runtime files bind-mounted
@@ -554,7 +558,8 @@ without PLE; with W4A16 (~18 GB) it fits VRAM resident → **go for #17/#15**.
 - **`vllm-pascal:5-sm61` images built before the #2 merge** (e.g.
   `bf7289df1`) are stale pre-#2; rebuild from `main` before reusing them (the
   frankenrig `5-sm61` tag was rebuilt from merged `main` (`a51c34443`) on
-  2027-01-01).
+  2027-01-01 and again from merged `main` at `5cd0561c4` after #15, image
+  `8c268d3f0fb6`).
 - **`docker/scripts/precompiled_wheel.py` / `build_pascal.sh --precompiled`
   fails on a non-git build context**: the `wheel-precompiled` stage does not set
   `SETUPTOOLS_SCM_PRETEND_VERSION` (unlike `csrc-build`), so setuptools-scm
@@ -585,8 +590,10 @@ without PLE; with W4A16 (~18 GB) it fits VRAM resident → **go for #17/#15**.
   and Qwen2.5-7B, and `vllm-pascal:18-offload-moefix` (`d00d3119a`) for
   Qwen1.5-MoE.
 - `vllm-pascal:5-sm61` on frankenrig was rebuilt from merged `main`
-  (`a51c34443`) on 2027-01-01, so pre-#2 images are superseded; images built
-  before the #2 merge must not be used for these paths without a rebuild.
+  (`a51c34443`) on 2027-01-01 and again from merged `main` at `5cd0561c4` after
+  #15 (image `8c268d3f0fb6`, vllm `0.1.dev14642+g5cd0561c4.d20270101`), so
+  pre-#2 images are superseded; images built before the #2 merge must not be
+  used for these paths without a rebuild.
 
 ## 8. Evidence index
 
