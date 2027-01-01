@@ -14,6 +14,27 @@ from vllm.triton_utils import tl, triton
 
 from .index import prepare_chunk_indices
 from .op import exp
+from .utils import PRE_AMPERE_MAX_SHARED_MEMORY_BYTES, is_pre_ampere_cuda
+
+
+def _pre_ampere_config_prune(configs, named_args, **kwargs):
+    """Cap the K-tile on pre-Ampere CUDA (CC < 8.0, 48 KiB shared memory).
+
+    Offline Triton 3.6 sm_61 compiles show shared memory = 2 * BT * BK *
+    element_size. With BT=64 (fixed by the GDN chunk size) and the worst-case
+    pre-Ampere fp32 operand dtype (Qwen3NextGatedDeltaNet casts QKV to fp32
+    below CC 7.0): BK=32 -> 16,384 B, BK=64 -> 32,768 B, BK=128 -> 65,536 B
+    (> 49,152 B). Drop configs whose measured footprint exceeds the pre-Ampere
+    48 KiB limit. Qwen3.5/Qwen3.6's Qwen3_5GatedDeltaNet keeps the model dtype
+    (fp16 on sm_61), where the same configs are smaller and fit as well.
+    """
+    if not is_pre_ampere_cuda():
+        return configs
+    return [
+        c
+        for c in configs
+        if 2 * 64 * c.kwargs.get("BK", 0) * 4 <= PRE_AMPERE_MAX_SHARED_MEMORY_BYTES
+    ]
 
 
 @triton.heuristics(
@@ -30,6 +51,7 @@ from .op import exp
         for num_stages in [2, 3, 4]
     ],
     key=["H", "K", "BT", "IS_VARLEN"],
+    prune_configs_by={"early_config_prune": _pre_ampere_config_prune},
 )
 @triton.jit(do_not_specialize=["T"])
 def chunk_scaled_dot_kkt_fwd_kernel(

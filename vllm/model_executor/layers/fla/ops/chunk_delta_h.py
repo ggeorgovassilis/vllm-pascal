@@ -10,6 +10,7 @@
 
 import torch
 
+from vllm.platforms import current_platform
 from vllm.triton_utils import tl, triton
 
 from .index import prepare_chunk_indices, prepare_chunk_offsets
@@ -17,6 +18,15 @@ from .op import exp
 from .utils import use_cuda_graph
 
 NUM_WARPS = [2, 4, 8, 16]
+
+
+def _prune_configs(configs, named_args, **kwargs):
+    # With K > 64 the 2-warp BV=64 tile spills the recurrent state to local
+    # memory. Benchmarking it on a cold autotune cache reserves about 1.4 GiB
+    # of device memory (A100), which memory profiling takes from the KV cache.
+    if current_platform.is_cuda() and {**named_args, **kwargs}["K"] > 64:
+        return [c for c in configs if not (c.num_warps == 2 and c.kwargs["BV"] == 64)]
+    return configs
 
 
 @triton.heuristics(
@@ -37,6 +47,7 @@ NUM_WARPS = [2, 4, 8, 16]
         for BV in [32, 64]
     ],
     key=["H", "K", "V", "BT"],
+    prune_configs_by={"early_config_prune": _prune_configs},
     use_cuda_graph=use_cuda_graph,
 )
 @triton.jit(do_not_specialize=["T"])
@@ -66,8 +77,8 @@ def chunk_gated_delta_rule_fwd_kernel_h_blockdim64(
     SAVE_NEW_VALUE: tl.constexpr,
     IS_VARLEN: tl.constexpr,
 ):
-    i_v, i_nh = tl.program_id(0), tl.program_id(1)
-    i_n, i_h = i_nh // H, i_nh % H
+    i_v, i_h, i_n = tl.program_id(0), tl.program_id(1), tl.program_id(2)
+    i_nh = i_n * H + i_h
     if IS_VARLEN:
         bos, eos = (
             tl.load(cu_seqlens + i_n).to(tl.int32),
@@ -320,7 +331,7 @@ def chunk_gated_delta_rule_fwd_h(
     v_new = torch.empty_like(u) if save_new_value else None
 
     def grid(meta):
-        return (triton.cdiv(V, meta["BV"]), N * H)
+        return (triton.cdiv(V, meta["BV"]), H, N)
 
     chunk_gated_delta_rule_fwd_kernel_h_blockdim64[grid](
         k=k,
