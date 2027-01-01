@@ -237,8 +237,11 @@ phase2() {
   scenario 7b-tp1-pref-4n3 18234 device=0 "$Q7B" q7b 0.90 16 4 2 1 --offload-backend prefetch --offload-group-size 4 --offload-num-in-group 3 --offload-params gate_up_proj down_proj --offload-prefetch-step 2
   # 28/28 MLP layers offloaded; --max-num-seqs 4 keeps the sampler warmup
   # small (the default 256-request warmup allocates ~0.45 GiB on top of the
-  # profiling budget and OOMs with the 0.81 GB static pool present).
-  scenario 7b-tp1-pref-s2   18221 device=0 "$Q7B" q7b 0.90 16 4 2 1 --max-num-seqs 4 --offload-backend prefetch --offload-group-size 4 --offload-num-in-group 4 --offload-params gate_up_proj down_proj --offload-prefetch-step 2
+  # profiling budget and OOMs with the 0.81 GB static pool present). util 0.80
+  # leaves room for the 0.76 GiB static pool, which is not counted in the
+  # reported Available KV cache memory (3.44 GiB reported at util 0.90, only
+  # ~3.2 GiB actually free -> KV allocation OOM).
+  scenario 7b-tp1-pref-s2   18221 device=0 "$Q7B" q7b 0.80 16 4 2 1 --max-num-seqs 4 --offload-backend prefetch --offload-group-size 4 --offload-num-in-group 4 --offload-params gate_up_proj down_proj --offload-prefetch-step 2
   scenario 7b-tp1-uva       18222 device=0 "$Q7B" q7b 0.90 16 4 2 1 --offload-backend uva --cpu-offload-gb 9 --cpu-offload-params gate_up_proj down_proj
   # qwen2 has 28 attention heads / 4 KV heads: TP=8 is rejected (28 % 8 != 0);
   # TP=4 is the largest valid TP and fits resident (4 x 8 GB = 32 GB).

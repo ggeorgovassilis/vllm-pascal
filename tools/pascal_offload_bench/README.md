@@ -104,7 +104,7 @@ Phase 2 (downloaded checkpoints, run after the downloads completed cleanly):
 |---|---|---|---|---|---|---|---|
 | `7b-tp1-resident` | Qwen2.5-7B-Instruct | 1 | resident (expected OOM) | 0.95 | 16/4 | 2 | 1 |
 | `7b-tp1-pref-4n3` | Qwen2.5-7B-Instruct | 1 | `prefetch --offload-group-size 4 --offload-num-in-group 3 --offload-params gate_up_proj down_proj --offload-prefetch-step 2` (expected OOM at sampler warmup) | 0.90 | 16/4 | 2 | 1 |
-| `7b-tp1-pref-s2` | Qwen2.5-7B-Instruct | 1 | `prefetch --offload-group-size 4 --offload-num-in-group 4 --offload-params gate_up_proj down_proj --offload-prefetch-step 2 --max-num-seqs 4` | 0.90 | 16/4 | 2 | 1 |
+| `7b-tp1-pref-s2` | Qwen2.5-7B-Instruct | 1 | `prefetch --offload-group-size 4 --offload-num-in-group 4 --offload-params gate_up_proj down_proj --offload-prefetch-step 2 --max-num-seqs 4` | 0.80 | 16/4 | 2 | 1 |
 | `7b-tp1-uva` | Qwen2.5-7B-Instruct | 1 | `uva --cpu-offload-gb 9 --cpu-offload-params gate_up_proj down_proj` | 0.90 | 16/4 | 2 | 1 |
 | `7b-tp8-invalid` | Qwen2.5-7B-Instruct | 8 | resident (rejected: 28 attention heads not divisible by 8) | 0.90 | 16/4 | 2 | 1 |
 | `7b-tp4-base` | Qwen2.5-7B-Instruct | 4 | resident (largest valid TP that fits: 4×8 GB) | 0.90 | 16/8 | 4 | 1 |
@@ -148,9 +148,12 @@ Phase 2 (downloaded checkpoints, run after the downloads completed cleanly):
   (150.00 MiB): the 2.08 GB/tp1 static pool is not fully reflected in the
   reported `Available KV cache memory: 3.49 GiB` (only ~2 GiB was free).
   util 0.70 leaves enough real headroom.
-- `7b-tp1-pref-s2` without `--max-num-seqs 4`: model 3.57 GiB + pool 0.81 GB
-  + `Available KV cache memory: 2.09 GiB` leaves 23 MiB free and the default
-  256-request sampler warmup OOMs requesting 446 MiB.
+- `7b-tp1-pref-s2`: with the default `--max-num-seqs 256`, model 3.57 GiB +
+  pool 0.81 GB + `Available KV cache memory: 2.09 GiB` leaves 23 MiB free and
+  the sampler warmup OOMs requesting 446 MiB. With `--max-num-seqs 4` at util
+  0.90 the reported KV grows to 3.44 GiB but only ~3.2 GiB is actually free
+  (the 0.76 GiB static pool is not counted in the reported KV memory), so KV
+  allocation OOMs requesting 126 MiB. The matrix uses util 0.80.
 - `qmoe-tp8-pref` / `qmoe-tp8-pref-c4`: full all-expert prefetch on TP=8 pins
   2.9 GiB/rank × 8 ranks = 23.2 GiB host RAM, and torch's caching host
   allocator additionally retains the pinned blocks created by the
