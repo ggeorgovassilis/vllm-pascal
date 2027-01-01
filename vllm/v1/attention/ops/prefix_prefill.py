@@ -4,6 +4,8 @@
 # The kernels in this file are adapted from LightLLM's context_attention_fwd:
 # https://github.com/ModelTC/lightllm/blob/main/lightllm/models/llama/triton_kernel/context_flashattention_nopad.py
 
+import math
+
 import torch
 
 from vllm.platforms import current_platform
@@ -90,6 +92,7 @@ def _run_torch_sdpa_prefix_prefill(
     sliding_window: int,
     skip_decode: bool,
     alibi_slopes: torch.Tensor | None = None,
+    kv_from_cache: bool = False,
 ) -> None:
     """Bounded-memory torch SDPA fallback for prefix prefill/extend.
 
@@ -98,10 +101,17 @@ def _run_torch_sdpa_prefix_prefill(
     softmax accumulated in fp32. Peak logits memory is
     O(heads * query_tile * key_tile) and independent of seq_len; only the
     touched KV-cache blocks are gathered per key tile.
+
+    With ``kv_from_cache`` the current chunk K/V are not passed as dense
+    tensors (``k``/``v`` are unused placeholders); the whole sequence
+    including the current chunk is read back from the paged KV cache.
     """
     num_query_heads = q.shape[1]
-    enable_gqa = num_query_heads > k.shape[1]
-    queries_per_kv = num_query_heads // k.shape[1] if enable_gqa else 1
+    # On the cached-KV path k/v are placeholders; the KV-head count comes
+    # from the cache.
+    num_kv_heads = k_cache.shape[1] if kv_from_cache else k.shape[1]
+    enable_gqa = num_query_heads > num_kv_heads
+    queries_per_kv = num_query_heads // num_kv_heads if enable_gqa else 1
     neg_inf = float("-inf")
     key_tile = _torch_fallback_key_tile(num_query_heads)
     query_tile = _TORCH_FALLBACK_QUERY_TILE
@@ -119,6 +129,9 @@ def _run_torch_sdpa_prefix_prefill(
 
         seq_len = int(b_seq_len[req_idx].item())
         prefix_len = seq_len - query_len
+        # Cached K/V: the current chunk is read back from the paged cache too,
+        # so the whole sequence [0, seq_len) lives there.
+        cache_len = seq_len if kv_from_cache else prefix_len
         block_row = b_loc[req_idx]
         head_size = q.shape[-1]
 
@@ -161,7 +174,7 @@ def _run_torch_sdpa_prefix_prefill(
                 k_end = min(k_start + key_tile, key_end)
                 parts_k: list[torch.Tensor] = []
                 parts_v: list[torch.Tensor] = []
-                cache_end = min(k_end, prefix_len)
+                cache_end = min(k_end, cache_len)
                 if k_start < cache_end:
                     gathered = _gather_paged_kv_range(
                         k_cache, v_cache, block_row, k_start, cache_end
@@ -169,7 +182,7 @@ def _run_torch_sdpa_prefix_prefill(
                     if gathered is not None:
                         parts_k.append(gathered[0])
                         parts_v.append(gathered[1])
-                new_start = max(k_start, prefix_len)
+                new_start = max(k_start, cache_len)
                 if new_start < k_end:
                     new_lo = start + (new_start - prefix_len)
                     new_hi = start + (k_end - prefix_len)
@@ -285,6 +298,7 @@ def _fwd_kernel(
     PHYSICAL_BLOCK_SIZE: tl.constexpr,
     BLOCK_N: tl.constexpr,
     SLIDING_WINDOW: tl.constexpr,
+    CTX_SKIP_ALIGN: tl.constexpr,
     num_unroll_cache: tl.constexpr,
     num_unroll_request: tl.constexpr,
     SKIP_DECODE: tl.constexpr,
@@ -294,6 +308,11 @@ def _fwd_kernel(
     MAX_CTX_LEN: tl.constexpr = 0,
     FP8_MIN: tl.constexpr = float8_info.min,
     FP8_MAX: tl.constexpr = float8_info.max,
+    # When True, the current-chunk K/V are not provided as dense tensors
+    # (`K`/`V` are unused placeholders); instead they are read back from the
+    # paged KV cache. This supports layers that re-attend an already-cached
+    # sequence with query only (e.g. IQuest LoopCoder's `attn(q, None, None)`).
+    KV_FROM_CACHE: tl.constexpr = False,
 ):
     cur_batch = tl.program_id(0)
     cur_head = tl.program_id(1)
@@ -354,23 +373,39 @@ def _fwd_kernel(
 
     acc = tl.zeros([BLOCK_M, BLOCK_DMODEL_PADDED], dtype=tl.float32)  # [M,D]
 
+    ctx_loop_start = 0
+    if SLIDING_WINDOW > 0:
+        # Oldest key the first query row in this program can see.
+        ctx_loop_start = tl.maximum(
+            0, cur_batch_ctx_len + block_start_loc - SLIDING_WINDOW + 1
+        )
+        ctx_loop_start = tl.minimum(ctx_loop_start, cur_batch_ctx_len)
+        # Round down to a tile so no in-window key is dropped.
+        ctx_loop_start = (ctx_loop_start // CTX_SKIP_ALIGN) * CTX_SKIP_ALIGN
+
     # compute query against context (no causal mask here)
-    for start_n in tl.range(0, cur_batch_ctx_len, BLOCK_SIZE):
+    # Ignore [0, ctx_loop_start): masked for every query row in this program.
+    # Counting from 0 keeps V-cache loads vectorized for caches over 2 GB.
+    B_Loc_ctx = B_Loc + (ctx_loop_start // PHYSICAL_BLOCK_SIZE) * stride_b_loc_s
+    for rel_start_n in tl.range(0, cur_batch_ctx_len - ctx_loop_start, BLOCK_SIZE):
+        start_n = ctx_loop_start + rel_start_n
         # Under a block size of 544 (Qwen/Qwen3-Next-80B-A3B-Thinking),
         # replace one physical block every 17 32-Tile blocks
         # Calculate the logical block index of each of the 32 tokens
         # in the current Tile (handling cross-block cases).
         token_indices = start_n + offs_bs_n
-        bn_logical_indices = token_indices // PHYSICAL_BLOCK_SIZE
+        # Cache offsets count from B_Loc_ctx's first block, not the sequence start.
+        cache_indices = rel_start_n + offs_bs_n
+        bn_logical_indices = cache_indices // PHYSICAL_BLOCK_SIZE
 
         # 2. Vectorized loading of physical block IDs from B_Loc
         bn = tl.load(
-            B_Loc + cur_batch * stride_b_loc_b + bn_logical_indices * stride_b_loc_s
+            B_Loc_ctx + cur_batch * stride_b_loc_b + bn_logical_indices * stride_b_loc_s
         ).to(tl.int64)
 
         # 3. Calculate the exact offset of
         # each token within its physical block.
-        internal_offsets = token_indices % PHYSICAL_BLOCK_SIZE
+        internal_offsets = cache_indices % PHYSICAL_BLOCK_SIZE
 
         # Addressing of K (5D)
         off_k = (
@@ -395,8 +430,7 @@ def _fwd_kernel(
         ):
             k_load = tl.load(
                 K_cache + off_k,
-                mask=dim_mask[:, None]
-                & ((start_n + offs_bs_n[None, :]) < cur_batch_ctx_len),
+                mask=dim_mask[:, None] & (token_indices[None, :] < cur_batch_ctx_len),
                 other=0.0,
             )  # [D,N]
         else:
@@ -486,12 +520,52 @@ def _fwd_kernel(
     for start_n in tl.range(0, block_mask * (start_m + 1) * BLOCK_M, BLOCK_N):
         start_n = tl.multiple_of(start_n, BLOCK_N)
         # -- compute qk ----
-        k = tl.load(
-            k_ptrs + (cur_batch_in_all_start_index + start_n) * stride_kbs,
-            mask=dim_mask[:, None]
-            & ((start_n + offs_n[None, :]) < cur_batch_query_len),
-            other=0.0,
-        )
+        if KV_FROM_CACHE:
+            # Current-chunk K/V are not passed densely; read them from the paged
+            # cache at their absolute positions [ctx_len, ctx_len + query_len),
+            # reusing the same addressing as the context loop above.
+            cache_token_idx = cur_batch_ctx_len + start_n + offs_n
+            # Padded lanes of the last tile can index past the sequence end;
+            # mask the block-table load so they don't read past this batch's
+            # row (they are dropped by the K/V load mask below anyway).
+            cache_token_valid = (start_n + offs_n) < cur_batch_query_len
+            bn_logical_cur = cache_token_idx // PHYSICAL_BLOCK_SIZE
+            bn_cur = tl.load(
+                B_Loc + cur_batch * stride_b_loc_b + bn_logical_cur * stride_b_loc_s,
+                mask=cache_token_valid,
+                other=0,
+            ).to(tl.int64)
+            internal_cur = cache_token_idx % PHYSICAL_BLOCK_SIZE
+            off_k_cur = (
+                bn_cur[None, :] * stride_k_cache_bs
+                + cur_kv_head * stride_k_cache_h
+                + (offs_d[:, None] // x) * stride_k_cache_d
+                + internal_cur[None, :] * stride_k_cache_bl
+                + (offs_d[:, None] % x) * stride_k_cache_x
+            )
+            off_v_cur = (
+                bn_cur[:, None] * stride_v_cache_bs
+                + cur_kv_head * stride_v_cache_h
+                + offs_d[None, :] * stride_v_cache_d
+                + internal_cur[:, None] * stride_v_cache_bl
+            )
+            k_cur_load = tl.load(
+                K_cache + off_k_cur,
+                mask=dim_mask[:, None]
+                & ((start_n + offs_n[None, :]) < cur_batch_query_len),
+                other=0.0,
+            )
+            if k_cur_load.dtype.is_fp8():
+                k = (k_cur_load.to(tl.float32) * tl.load(k_scale)).to(q.dtype)
+            else:
+                k = k_cur_load
+        else:
+            k = tl.load(
+                k_ptrs + (cur_batch_in_all_start_index + start_n) * stride_kbs,
+                mask=dim_mask[:, None]
+                & ((start_n + offs_n[None, :]) < cur_batch_query_len),
+                other=0.0,
+            )
 
         qk = tl.zeros([BLOCK_M, BLOCK_N], dtype=tl.float32)
         qk = tl.dot(q, k, acc=qk, input_precision=IN_PRECISION)
@@ -516,12 +590,25 @@ def _fwd_kernel(
         acc = acc * alpha[:, None]
 
         # update acc
-        v = tl.load(
-            v_ptrs + (cur_batch_in_all_start_index + start_n) * stride_vbs,
-            mask=dim_mask[None, :]
-            & ((start_n + offs_n[:, None]) < cur_batch_query_len),
-            other=0.0,
-        )
+        if KV_FROM_CACHE:
+            # off_v_cur was computed together with off_k_cur above.
+            v_cur_load = tl.load(
+                V_cache + off_v_cur,
+                mask=dim_mask[None, :]
+                & ((start_n + offs_n[:, None]) < cur_batch_query_len),
+                other=0.0,
+            )
+            if v_cur_load.dtype.is_fp8():
+                v = (v_cur_load.to(tl.float32) * tl.load(v_scale)).to(q.dtype)
+            else:
+                v = v_cur_load
+        else:
+            v = tl.load(
+                v_ptrs + (cur_batch_in_all_start_index + start_n) * stride_vbs,
+                mask=dim_mask[None, :]
+                & ((start_n + offs_n[:, None]) < cur_batch_query_len),
+                other=0.0,
+            )
         p = p.to(v.dtype)
 
         acc = tl.dot(p, v, acc=acc, input_precision=IN_PRECISION)
@@ -920,8 +1007,27 @@ def context_attention_fwd(
             FP8 KV Cache prefill kernel"
         )
 
+    assert (k is None) == (v is None), (
+        "k and v must both be None (cached-K/V path) or both be tensors"
+    )
+    kv_from_cache = k is None
+    if kv_from_cache:
+        if alibi_slopes is not None:
+            raise NotImplementedError(
+                "context_attention_fwd with cached K/V (key=None) is not "
+                "supported together with ALiBi slopes."
+            )
+        # k_cache: [num_blocks, num_kv_heads, head_size // x, block_size, x]
+        num_kv_heads = k_cache.shape[1]
+        Lq = Lk = Lv = q.shape[-1]
+        # q is a never-dereferenced placeholder for the dense K/V pointer args.
+        k = q
+        v = q
+    else:
+        num_kv_heads = k.shape[1]
+        Lq, Lk, Lv = q.shape[-1], k.shape[-1], v.shape[-1]
+
     # shape constraints
-    Lq, Lk, Lv = q.shape[-1], k.shape[-1], v.shape[-1]
     assert Lq == Lk and Lk == Lv
     # round up Lk to a power of 2 - this is required for Triton block size
     Lk_padded = triton.next_power_of_2(Lk)
@@ -929,7 +1035,7 @@ def context_attention_fwd(
     if sm_scale is None:
         sm_scale = 1.0 / (Lq**0.5)
     batch, head = b_seq_len.shape[0], q.shape[1]
-    num_queries_per_kv = q.shape[1] // k.shape[1]
+    num_queries_per_kv = q.shape[1] // num_kv_heads
 
     assert batch + 1 == len(b_start_loc)
 
@@ -1061,20 +1167,11 @@ def context_attention_fwd(
         extra_kargs = {}
 
     real_block_size = v_cache.shape[3]
-    is_pow2 = real_block_size > 0 and (real_block_size & (real_block_size - 1) == 0)
-    # For standard models involving powers of 2,
-    # follow the original logic (Llama 128/64)
-    # For non-standard models (Qwen3-next block_size 544), set to 32.
-    if is_pow2:
-        BLOCK_M = 128
-        BLOCK_N = 64
-    else:
-        BLOCK_M = 32
-        BLOCK_N = 32
-
-    # TRITON_BLOCK_SIZE is kept at 32 to ensure
-    # correct alignment logic when the kernel handles
-    # non-standard sizes (such as 544).
+    # The kernel resolves each context token against PHYSICAL_BLOCK_SIZE
+    # individually (token_indices // PHYSICAL_BLOCK_SIZE + B_Loc load), so
+    # tiles need not divide the page size. (vllm-project/vllm#54194)
+    BLOCK_M = 128
+    BLOCK_N = 64
     TRITON_BLOCK_SIZE = 32
 
     # Pascal (CC 6.x) has a 48 KiB (49,152 B) shared-memory limit per block.
@@ -1105,6 +1202,7 @@ def context_attention_fwd(
     # ~9x faster). Non-Pascal keeps the original 4-warp launch.
     num_warps = 8 if is_pascal_cuda else 4
     if is_pascal_cuda:
+
         def _sm61_shared_bytes(block_m: int, block_n: int) -> int:
             n = max(block_n, TRITON_BLOCK_SIZE)
             if q_dtype_is_f32:
@@ -1134,6 +1232,7 @@ def context_attention_fwd(
                         sm_scale=sm_scale,
                         sliding_window=sliding_window,
                         skip_decode=skip_decode,
+                        kv_from_cache=kv_from_cache,
                     )
                     return
                 raise ValueError(
@@ -1190,6 +1289,7 @@ def context_attention_fwd(
         BLOCK_DMODEL=Lk,
         BLOCK_DMODEL_PADDED=Lk_padded,
         SLIDING_WINDOW=sliding_window,
+        CTX_SKIP_ALIGN=math.lcm(TRITON_BLOCK_SIZE, real_block_size),
         SKIP_DECODE=skip_decode,
         USE_FP8=fp8_out_scale is not None,
         BLOCK_M=BLOCK_M,
@@ -1199,6 +1299,7 @@ def context_attention_fwd(
         num_warps=num_warps,
         num_stages=1,
         USE_SINKS=sinks is not None,
+        KV_FROM_CACHE=kv_from_cache,
         **extra_kargs,
     )
     return
