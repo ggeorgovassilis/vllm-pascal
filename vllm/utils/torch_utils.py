@@ -797,14 +797,25 @@ def _normalize_infer_schema_annotation(annotation: Any) -> Any:
         args = get_args(annotation)
         return List[_normalize_infer_schema_annotation(args[0])] if args else List[Any]
 
-    if origin in (tuple, ABCSequence):
+    if origin is tuple:
         args = get_args(annotation)
+        # ``tuple[T, ...]`` is not accepted by infer_schema; map it to List[T].
         if len(args) == 2 and args[1] is Ellipsis:
             return List[_normalize_infer_schema_annotation(args[0])]
         if args:
-            normalized = _normalize_infer_schema_annotation(args[0])
-            if all(arg == args[0] for arg in args):
-                return List[normalized]
+            # Fixed-length tuples (``tuple[T, T]``, ``tuple[T, int]``, ...) are
+            # supported natively by infer_schema and must stay tuples:
+            # converting them to List changes the runtime return type of the
+            # custom op to a list, which breaks callers that check/unpack a
+            # tuple (e.g. moe_forward_shared -> DefaultMoERunner._reduce_output).
+            return tuple[
+                tuple(_normalize_infer_schema_annotation(arg) for arg in args)
+            ]
+
+    if origin is ABCSequence:
+        args = get_args(annotation)
+        if args:
+            return List[_normalize_infer_schema_annotation(args[0])]
 
     if origin in (Union, types.UnionType):
         args = tuple(_normalize_infer_schema_annotation(arg) for arg in get_args(annotation))

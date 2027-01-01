@@ -126,6 +126,35 @@ def test_direct_register_custom_op_accepts_none_return():
     assert str(op_packet.none_return_op.default._schema).endswith(") -> ()")
 
 
+def test_normalize_fixed_tuple_return_annotation_stays_tuple():
+    # Fixed-length tuple returns are supported by infer_schema and must keep
+    # their tuple type: converting them to List makes the custom op return a
+    # list at runtime (breaks DefaultMoERunner._reduce_output for
+    # moe_forward_shared / models with shared experts).
+    def op(input_tensor: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        return input_tensor, input_tensor
+
+    torch_utils._normalize_op_func_annotations(op)
+
+    assert op.__annotations__["return"] == tuple[torch.Tensor, torch.Tensor]
+    schema = infer_schema(op, mutates_args=[])
+    assert schema.endswith(") -> (Tensor, Tensor)")
+
+
+def test_normalize_variadic_tuple_and_sequence_return_annotations_become_list():
+    # Variadic tuples and Sequence[...] are rejected by infer_schema; those
+    # annotations are the reason _normalize_infer_schema_annotation exists.
+    def op_tuple(input_tensor: torch.Tensor) -> tuple[torch.Tensor, ...]:
+        return (input_tensor,)
+
+    def op_sequence(input_tensor: torch.Tensor) -> list[torch.Tensor]:
+        return [input_tensor]
+
+    for op in (op_tuple, op_sequence):
+        torch_utils._normalize_op_func_annotations(op)
+        assert infer_schema(op, mutates_args=[]).endswith(") -> Tensor[]")
+
+
 def _test_stream_thread(main_expected_stream: torch.cuda.Stream):
     import threading
 
