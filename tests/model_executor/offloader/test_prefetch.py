@@ -17,6 +17,14 @@ from vllm.model_executor.offloader.prefetch import (
 pytestmark = pytest.mark.skip_global_cleanup
 
 
+def test_prefetch_custom_ops_are_registered() -> None:
+    # Importing prefetch registers the ops through prefetch_ops. A ``-> None``
+    # schema regression silently skipped registration, and the first forward
+    # then failed with ``AttributeError: ... no attribute 'wait_prefetch'``.
+    assert hasattr(torch.ops.vllm, "wait_prefetch")
+    assert hasattr(torch.ops.vllm, "start_prefetch")
+
+
 @pytest.mark.parametrize(
     ("module_count", "prefetch_step", "expected_targets"),
     [

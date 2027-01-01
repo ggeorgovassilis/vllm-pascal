@@ -828,6 +828,11 @@ def _normalize_op_func_annotations(op_func: Callable) -> None:
         key: _normalize_infer_schema_annotation(value)
         for key, value in annotations.items()
     }
+    # get_type_hints() turns ``-> None`` into ``NoneType``, which infer_schema
+    # rejects ("Return has unsupported type <class 'NoneType'>"); restore the
+    # plain ``None`` return annotation it accepts for ``-> ()`` ops.
+    if normalized.get("return") is type(None):
+        normalized["return"] = None
     op_func.__annotations__ = normalized
 
 

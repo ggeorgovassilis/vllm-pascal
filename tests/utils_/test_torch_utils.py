@@ -1,8 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+import uuid
+from typing import Any
+
 import pytest
 import torch
+from torch.library import Library, infer_schema
 
+import vllm.utils.torch_utils as torch_utils
 from vllm.utils.torch_utils import (
     common_broadcastable_dtype,
     current_stream,
@@ -58,6 +63,67 @@ def test_is_lossless_cast(src_dtype, tgt_dtype, expected_result):
 )
 def test_common_broadcastable_dtype(dtypes, expected_result):
     assert common_broadcastable_dtype(dtypes) == expected_result
+
+
+def test_normalize_op_func_annotations_accepts_none_return():
+    # get_type_hints() resolves ``-> None`` to ``NoneType``; infer_schema
+    # rejects that and expects plain ``None`` for a ``-> ()`` signature.
+    def op(input_tensor: torch.Tensor, layer_idx: int) -> None:
+        pass
+
+    torch_utils._normalize_op_func_annotations(op)
+
+    assert op.__annotations__ == {
+        "input_tensor": torch.Tensor,
+        "layer_idx": int,
+        "return": None,
+    }
+    assert infer_schema(op, mutates_args=["input_tensor"]).endswith(") -> ()")
+
+
+def test_normalize_op_func_annotations_stringified_none_return():
+    # ``from __future__ import annotations`` (used by prefetch_ops.py) stores
+    # string annotations that get_type_hints() resolves the same way.
+    namespace: dict[str, Any] = {"torch": torch}
+    exec(
+        "from __future__ import annotations\n"
+        "def op(input_tensor: torch.Tensor, layer_idx: int) -> None:\n"
+        "    pass\n",
+        namespace,
+    )
+    op = namespace["op"]
+    assert op.__annotations__["return"] == "None"
+
+    torch_utils._normalize_op_func_annotations(op)
+
+    assert op.__annotations__ == {
+        "input_tensor": torch.Tensor,
+        "layer_idx": int,
+        "return": None,
+    }
+    assert infer_schema(op, mutates_args=["input_tensor"]).endswith(") -> ()")
+
+
+def test_direct_register_custom_op_accepts_none_return():
+    # Use a unique private library so the test does not touch torch.ops.vllm
+    # and cannot collide with other test runs in the same process.
+    namespace = f"vllm_test_none_return_{uuid.uuid4().hex}"
+    target_lib = Library(namespace, "FRAGMENT")
+
+    def op(input_tensor: torch.Tensor, layer_idx: int) -> None:
+        pass
+
+    torch_utils.direct_register_custom_op(
+        op_name="none_return_op",
+        op_func=op,
+        mutates_args=["input_tensor"],
+        target_lib=target_lib,
+        dispatch_key="CPU",
+    )
+
+    op_packet = getattr(torch.ops, namespace)
+    assert hasattr(op_packet, "none_return_op")
+    assert str(op_packet.none_return_op.default._schema).endswith(") -> ()")
 
 
 def _test_stream_thread(main_expected_stream: torch.cuda.Stream):
