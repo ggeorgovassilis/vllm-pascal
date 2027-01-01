@@ -28,6 +28,25 @@ FLA_GDN_FIX_BT = os.getenv("FLA_GDN_FIX_BT", "0") == "1"
 
 SUPPRESS_LEVEL = int(os.getenv("GDN_RECOMPUTE_SUPPRESS_LEVEL", "0"))
 
+# Pre-Ampere CUDA devices (Pascal sm_6x, Volta, Turing) expose 48 KiB
+# (49,152 B) of shared memory per thread block. Some FLA Triton autotune
+# configs exceed it; they are filtered at autotune time for CC < 8.0.
+PRE_AMPERE_MAX_SHARED_MEMORY_BYTES = 49152
+
+
+def is_pre_ampere_cuda() -> bool:
+    """Whether the active CUDA platform is pre-Ampere (compute capability < 8.0).
+
+    Same guard style as the other Pascal/pre-Ampere fallbacks in this fork.
+    Evaluated at kernel-launch/autotune time (never at import time) so
+    importing the FLA ops does not initialize CUDA.
+    """
+    return (
+        current_platform.is_cuda()
+        and current_platform.has_device_capability(60)
+        and not current_platform.has_device_capability(80)
+    )
+
 
 def tensor_cache(fn: Callable[..., torch.Tensor]) -> Callable[..., torch.Tensor]:
     """
