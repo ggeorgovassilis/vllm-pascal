@@ -864,7 +864,7 @@ class Scheduler(SchedulerInterface):
             new_reqs_data = [
                 NewRequestData.from_request(
                     req,
-                    req_to_new_blocks[req.request_id].get_block_ids(),
+                    req_to_new_blocks[req.request_id].get_block_ids(packed=True),
                     req._all_token_ids,
                 )
                 for req in scheduled_new_reqs
@@ -872,7 +872,7 @@ class Scheduler(SchedulerInterface):
         else:
             new_reqs_data = [
                 NewRequestData.from_request(
-                    req, req_to_new_blocks[req.request_id].get_block_ids()
+                    req, req_to_new_blocks[req.request_id].get_block_ids(packed=True)
                 )
                 for req in scheduled_new_reqs
             ]
