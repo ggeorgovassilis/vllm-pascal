@@ -281,6 +281,37 @@ def run_moe_test(
     return baseline_output
 
 
+def test_triton_moe_launcher_rejects_noncontiguous_topk_weights() -> None:
+    import vllm.model_executor.layers.fused_moe.fused_moe as fused_moe_module
+    from vllm.triton_utils import tl
+
+    wide_topk_weights = torch.ones((2, 4))
+    topk_weights = wide_topk_weights[:, :2]
+    assert not topk_weights.is_contiguous()
+
+    with pytest.raises(ValueError, match="topk_weights must be contiguous"):
+        fused_moe_module.invoke_fused_moe_triton_kernel(
+            A=torch.ones((2, 1)),
+            B=torch.ones((1, 1, 1)),
+            C=torch.empty((2, 2, 1)),
+            A_scale=None,
+            B_scale=None,
+            topk_weights=topk_weights,
+            sorted_token_ids=None,
+            expert_ids=torch.zeros(1, dtype=torch.int32),
+            num_tokens_post_padded=torch.ones(1, dtype=torch.int32),
+            mul_routed_weight=True,
+            top_k=2,
+            config={"BLOCK_SIZE_M": 1, "BLOCK_SIZE_N": 1, "BLOCK_SIZE_K": 1},
+            compute_type=tl.float32,
+            use_fp8_w8a8=False,
+            use_int8_w8a8=False,
+            use_int8_w8a16=False,
+            use_int4_w4a16=False,
+            per_channel_quant=False,
+        )
+
+
 @pytest.mark.parametrize("m,n,k", FUSED_MOE_MNK_FACTORS)
 @pytest.mark.parametrize("e", NUM_EXPERTS)
 @pytest.mark.parametrize("topk", TOP_KS)
@@ -492,6 +523,44 @@ def test_host_resident_weights_take_sorted_path(
     assert ref.abs().mean() > 0.1
     torch.testing.assert_close(out, ref, atol=2e-2, rtol=2e-2)
     assert bool(aligned) == host_resident
+
+
+@pytest.mark.parametrize("m", [1, 5])
+def test_naive_block_assignment_skips_num_tokens_post_padded(
+    m: int, monkeypatch, workspace_init
+):
+    """The naive path passes no `num_tokens_post_padded` tensor to the kernel
+    (backport of vllm#78579); the sorted path still does."""
+    import vllm.model_executor.layers.fused_moe.fused_moe as fused_moe_module
+
+    set_random_seed(7)
+    e, n, k, topk = 128, 256, 128, 8
+    # fp16 instead of upstream's bf16: Pascal (sm_61) has no native bf16.
+    dtype = torch.float16
+    a = torch.randn((m, k), device="cuda", dtype=dtype)
+    w1 = torch.randn((e, 2 * n, k), device="cuda", dtype=dtype) / 8
+    w2 = torch.randn((e, k, n), device="cuda", dtype=dtype) / 8
+    score = torch.randn((m, e), device="cuda", dtype=dtype)
+
+    seen: list[torch.Tensor | None] = []
+    dispatch = fused_moe_module.dispatch_fused_moe_kernel
+
+    def recording_dispatch(*args, **kwargs):
+        seen.append(args[9] if len(args) > 9 else kwargs.get("num_tokens_post_padded"))
+        return dispatch(*args, **kwargs)
+
+    monkeypatch.setattr(
+        fused_moe_module, "dispatch_fused_moe_kernel", recording_dispatch
+    )
+    with set_current_vllm_config(vllm_config):
+        out = fused_moe(a, w1, w2, score, topk, renormalize=False)
+        ref = torch_moe(a, w1, w2, score, topk)
+    assert ref.abs().mean() > 0.1
+    torch.testing.assert_close(out, ref, atol=2e-2, rtol=2e-2)
+    # SPARSITY_FACTOR = 4 in fused_experts_impl: small m takes the naive path.
+    naive = m * topk * 4 <= e
+    assert seen
+    assert all((value is None) is naive for value in seen)
 
 
 @pytest.mark.parametrize("m,n,k", FUSED_MOE_MNK_FACTORS_SMALL_M)

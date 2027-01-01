@@ -246,4 +246,11 @@ class BaseRouter(FusedMoERouter):
         # Step 5: Convert indices dtype
         topk_ids = self._convert_indices_dtype(topk_ids, indices_type)
 
+        # MoE kernels read routing tensors as dense buffers and ignore strides
+        if not (topk_weights.is_contiguous() and topk_ids.is_contiguous()):
+            raise ValueError(
+                f"{type(self).__name__} returned non-contiguous topk_weights "
+                "or topk_ids"
+            )
+
         return topk_weights, topk_ids

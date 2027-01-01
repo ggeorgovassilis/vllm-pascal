@@ -27,6 +27,10 @@ from vllm.model_executor.layers.quantization.base_config import (
     QuantizationConfig,
     QuantizeMethodBase,
 )
+from vllm.model_executor.layers.quantization.utils.gptq_utils import (
+    is_moe_layer_gptq_quantized,
+    match_dynamic_override,
+)
 from vllm.model_executor.layers.quantization.utils.marlin_utils import (
     check_marlin_supports_layer,
 )
@@ -209,6 +213,14 @@ class MoeWNA16Config(QuantizationConfig):
             else:
                 raise ValueError("moe_wna16 only support gptq and awq.")
         elif isinstance(layer, FusedMoE):
+            # Honour the checkpoint's exclusions the way AutoGPTQ does.
+            dynamic = self.full_config.get("dynamic") or {}
+            if match_dynamic_override(dynamic, layer_name=prefix) is False or (
+                not is_moe_layer_gptq_quantized(
+                    prefix, self.full_config.get("modules_in_block_to_quantize") or []
+                )
+            ):
+                return UnquantizedFusedMoEMethod(layer.moe_config)
             return MoeWNA16Method(self, layer.moe_config)
         return None
 
