@@ -240,6 +240,89 @@ tokens (1.37 s), and 3-way concurrent shared-prefix requests all returned HTTP
 200 with 3,008 cached tokens on the reuse requests. Further prefill speed
 tuning is separate work.
 
+### Run Qwen3.6-35B-A3B on 8x P104-100
+
+On the same 8x NVIDIA P104-100 cluster, `Qwen3.6-35B-A3B` serves at
+`--tensor-parallel-size 8` from the GPTQ-Int4 checkpoint
+`palmfuture/Qwen3.6-35B-A3B-GPTQ-Int4` (revision
+`00a66983516f8f8057741221277eed4141c9e431`, 24.42 GB; only the routed MoE
+experts are int4, everything else is BF16 loaded as fp16). Download that
+repository with the Hugging Face client of your choice into
+`/data/models/qwen3.6-35b-a3b-gptq-int4`.
+
+Build the serving image from a tree containing the #17 changes: branch
+`17-pascal-fla-gdn` or `main` once #17 is merged. The validation run used the
+branch test image `vllm-pascal:17-sm61-test` (`0.1.dev14646+g368c453aa`,
+torch `2.10.0+cu126`); the command below uses the canonical runtime tag.
+
+```bash
+mkdir -p "$HOME/.cache/triton-vllm"
+docker run -d --name qwen36 --gpus all --shm-size 4g \
+  -p 127.0.0.1:8023:8023 \
+  -v /data/models:/models:ro \
+  -v "$HOME/.cache/triton-vllm:/triton-cache" \
+  -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 \
+  -e VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS=2400 \
+  -e TRITON_CACHE_DIR=/triton-cache \
+  -e VLLM_WORKER_MULTIPROC_METHOD=spawn -e OMP_NUM_THREADS=1 \
+  vllm-pascal:5-sm61 \
+  vllm serve /models/qwen3.6-35b-a3b-gptq-int4 \
+    --host 0.0.0.0 --port 8023 --served-model-name qwen3.6-35b-a3b \
+    --tensor-parallel-size 8 --dtype half --enforce-eager \
+    --max-model-len 8192 --gpu-memory-utilization 0.75 \
+    --language-model-only \
+    --enable-auto-tool-choice --tool-call-parser qwen3_coder --reasoning-parser qwen3 \
+    --attention-backend TRITON_ATTN \
+    --enable-prefix-caching --mamba-cache-mode align \
+    --enable-prompt-tokens-details
+```
+
+Flags and caveats:
+
+- **`--attention-backend TRITON_ATTN` is required.** The default
+  `CUDA_PAGED_ATTN` decode path on sm_61 is wrong for Qwen3.5-family hybrid
+  GDN models (tool calls not parsed, wrong long-context answers, token-0
+  loops, corrupted cached-prefix reuse). This is pre-existing on `main`; the
+  TRITON_ATTN requirement and all measurements below were validated on real
+  sm_61.
+- `--dtype half` is required because Pascal has no native BF16;
+  `--enforce-eager` matches the other validated recipes (pre-Volta CUDA uses
+  the `eager` compile backend); `--language-model-only` suppresses the
+  modality limits (the vision tower is still built/loaded/sharded with
+  `TORCH_SDPA` on CC < 7 and was not exercised).
+- `--enable-prefix-caching --mamba-cache-mode align` is recommended ON. Prefix
+  caching works reliably under `TRITON_ATTN` and reuses 272-token blocks;
+  `--mamba-cache-mode all` is rejected for Qwen3.5-family models
+  (`NotImplementedError`), and the engine logs an "experimental" warning for
+  Mamba `align` caching. Drop both flags for the no-prefix baseline.
+- Cold Triton compilation is slow (~21 min of `ptxas` on 4 CPUs for the
+  baseline; the first warm-up request took ~450 s). Keep
+  `VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS=2400` and mount a persistent
+  `TRITON_CACHE_DIR` so later starts reuse the compiled kernels.
+- Other Qwen3.6 formats are not usable on sm_61/TP=8: AWQ-MoE is rejected
+  below CC 75, compressed-tensors W4A16 MoE computes zero `w2` groups at TP=8,
+  GGUF is unsupported, and full BF16/FP16 (~72 GB) does not fit disk/VRAM.
+
+Measured on real sm_61 (2027-01-01):
+
+| Metric | Result |
+|---|---|
+| Startup | health 395 s, model load 186.2 s, engine init 23.5 s |
+| KV cache | 0.87 GiB / 22,848 tokens, block size 272 |
+| Peak GPU memory | 6,909 MiB of 8,192 MiB per GPU |
+| Max concurrency @ 8192 | 9.88x (no prefix) / 9.08x (prefix); accounting only, not stress-tested |
+| Warm request (58 tokens, temp 0, no thinking) | TTFT 1.333 s, wall 36.990 s, 1.625 tok/s decode |
+| Needle answers, 1,715 / 3,393 / 4,872 tokens | `7641` greedy and sampled; TTFT 7.56 / 15.02 / 21.29 s |
+| Tool calling (`qwen3_coder`) | `finish_reason=tool_calls`, `get_weather {"city":"Paris"}` (greedy 23.274 s, sampled 19.005 s) |
+| Reasoning (`qwen3`) | `message.reasoning` / `message.content` separated; 2+2=4 with sampling |
+| Prefix cache hit, 3,393 tokens | cached 3,264; TTFT 30.206 → 2.635 s, wall 33.036 → 4.803 s, answer `7641` |
+| Prefix cache hit, 4,624 tokens | TTFT 8.898 → 3.064 s, answer `7641` |
+
+Known caveats: the first request after startup pays extra latency (e.g. 18.1 s
+vs 7.3/7.0 s, identical content; cause not investigated), and long-context
+prefill is slow. Details, controls and the root-cause diagnosis are in
+[docs/pascal-fla-gdn-feasibility.md](docs/pascal-fla-gdn-feasibility.md).
+
 ### Verify basic health
 
 ```bash
@@ -251,6 +334,8 @@ curl http://127.0.0.1:8012/health
 curl http://127.0.0.1:8012/v1/models
 curl http://127.0.0.1:8013/health
 curl http://127.0.0.1:8013/v1/models
+curl http://127.0.0.1:8023/health
+curl http://127.0.0.1:8023/v1/models
 ```
 
 ### Known Pascal-specific runtime notes
@@ -266,7 +351,8 @@ curl http://127.0.0.1:8013/v1/models
 - Long-context serving on Pascal is memory-bounded: the default `CUDA_PAGED_ATTN` path runs the sm_61-tiled Triton prefix-prefill kernel (48 KiB shared-memory limit) and tiles the remaining torch fallbacks with online softmax, so 256K requests do not grow GPU memory with context length. Prefill is slow on 8x P104-100 (4K ~34 s, 16K ~75 s, 128K ~19 min, 261K ~66 min); see the 256K recipe above.
 - RAM offloading on Pascal is a capacity feature, not a speed feature: the #18 spike measured PCIe Gen1 ×4 links on 8x P104-100 (~0.8 GB/s per GPU, ~5 GB/s aggregate pinned), so selective UVA expert offload is the only tolerable MoE path and SATA-only storage streaming is a no-go; see [docs/pascal-offload-feasibility.md](docs/pascal-offload-feasibility.md) for the measured matrix, go/no-go envelopes (#13/#19) and gaps.
 - Quantization on Pascal (merged in #15): AWQ dense (via `awq_dequantize + torch.matmul` on CC < 7.5) and compressed-tensors WNA16 dense (Exllama) are validated on real sm_61 with `--dtype half`; AWQ-backed MoE is rejected below CC 75 and WNA16 MoE is selection-only/unverified E2E; see [docs/pascal-quantization-feasibility.md](docs/pascal-quantization-feasibility.md).
-- The validated path is vLLM serving plus Qwen3-ASR transcription / realtime transcription on P40, Voxtral Mini 4B Realtime serving on P40, MinerU2.5 document parsing on P40, and 256K-context serving of Qwen3-4B-Instruct-2507 on 8x P104-100.
+- Qwen3.6-35B-A3B on 8x P104-100 (#17): use the recipe above with `--attention-backend TRITON_ATTN`; the default `CUDA_PAGED_ATTN` decode path is broken on sm_61 for Qwen3.5-family hybrid GDN models (pre-existing on `main`). Prefix caching requires `TRITON_ATTN` and `--mamba-cache-mode align`; only the GPTQ-Int4 checkpoint is viable on sm_61 at TP=8; see [docs/pascal-fla-gdn-feasibility.md](docs/pascal-fla-gdn-feasibility.md).
+- The validated path is vLLM serving plus Qwen3-ASR transcription / realtime transcription on P40, Voxtral Mini 4B Realtime serving on P40, MinerU2.5 document parsing on P40, 256K-context serving of Qwen3-4B-Instruct-2507 on 8x P104-100, and Qwen3.6-35B-A3B serving on 8x P104-100 (with `--attention-backend TRITON_ATTN`).
 - Browser microphone capture still requires `localhost` or `HTTPS`; that is a browser security rule, not a vLLM limitation.
 
 ## About vLLM

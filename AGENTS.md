@@ -15,10 +15,11 @@ merged upstream.
 | GitHub parent | <https://github.com/uaysk/vllm-pascal> |
 | Upstream | <https://github.com/vllm-project/vllm> |
 | Fork base | `5d6aae457` — upstream vLLM through ~March 2026 |
-| HEAD (`main`) | `d6909a08e` "docs: mark #15 quantization branch merged into main" (includes `5cd0561c4` merge of #15, `e104c7d2e` "agent", #15 commits `3f3087d1e`..`ed0235847`, and `451df200d` docs: record vllm-pascal:5-sm61 rebuild from merged main (#18)) |
+| HEAD (`main`) | `9d40e935e` "docs: record Docker test-run parallelism tips in AGENTS.md" (includes `5cd0561c4` merge of #15, `e104c7d2e` "agent", #15 commits `3f3087d1e`..`ed0235847`, `451df200d` (#18) and `6a4f2cbbf` (#15) docs recording the `vllm-pascal:5-sm61` rebuild from merged main) |
 | `#2` branch | `2-sm61-256k-context` (code commits `176e0d040`, `736ba6f39`, `553ffa3f0` + docs commits starting at `45a70869f`); merged into `main` (code+docs range `176e0d040`..`45a70869f`; main tip `69c820bee`) |
 | `#18` branch | `18-pascal-offload-feasibility` (commits `9ec9e8798`..`39dd57346`, incl. Batch 1 offloader backports, adapted `#62054`, `torch_utils.py` fixes, `tools/pascal_offload_bench/`); merged into `main` (merge commit `a51c34443`) |
 | `#15` branch | `15-pascal-quantization` (commits `3f3087d1e`..`ed0235847`: code `3f3087d1e`, report `cbfb4d9b0`, docs `ed0235847`); merged into `main` (merge commit `5cd0561c4`) |
+| `#17` branch | `17-pascal-fla-gdn` (code commits `37afbfc76`, `368c453aa`; merge of `main` `9d40e935e` at `001d1b67f`; report/docs on top); not yet merged into `main` |
 | Tags | none in this clone (`git describe --tags` fails) |
 
 Five commits by `uaysk` sit on `5d6aae457`, ending at `36e14f2c1`: `148ea5381`
@@ -61,8 +62,9 @@ Top level:
 The MkDocs documentation tree (`mkdocs.yaml`, `examples/`, `benchmarks/`,
 `.buildkite/`, `.gemini/`) was removed from this fork as non-runtime paths;
 `docs/` retains the README logo assets, the #18 offload feasibility report
-(`docs/pascal-offload-feasibility.md`) and the #15 quantization feasibility
-report (`docs/pascal-quantization-feasibility.md`).
+(`docs/pascal-offload-feasibility.md`), the #15 quantization feasibility
+report (`docs/pascal-quantization-feasibility.md`) and the #17 FLA/GDN report
+(`docs/pascal-fla-gdn-feasibility.md`).
 
 Inside `vllm/`:
 
@@ -146,18 +148,50 @@ The #15 branch `15-pascal-quantization` (merged into `main` at merge commit
   E2E unverified); see
   [docs/pascal-quantization-feasibility.md](docs/pascal-quantization-feasibility.md).
 
+The #17 branch `17-pascal-fla-gdn` (not yet merged into `main`; code commits
+`37afbfc76`, `368c453aa`, merge of `main` at `001d1b67f`, report/docs on top)
+adds:
+
+- **FLA/GDN sm_61 audit and guards**: offline Triton 3.6 sm_61 compile sweep
+  of `vllm/model_executor/layers/fla/ops/` (2,532 shape/config rows across
+  Qwen3.6-35B, Qwen3.5-0.8B, synthetic and KDA GDN shapes, fp16 + fp32).
+  Only `chunk_scaled_dot_kkt` BK=128 in fp32 mode exceeded the 48 KiB limit
+  (65,536 B); `PRE_AMPERE_MAX_SHARED_MEMORY_BYTES = 49152` and
+  `is_pre_ampere_cuda()` in `fla/ops/utils.py` feed a pre-Ampere
+  `early_config_prune` in `chunk_scaled_dot_kkt.py` that keeps BK=32/64
+  (post-cap max 32,768 B, CC >= 8.0 unchanged).
+  `tests/kernels/test_pascal_fla_sm61_guards.py` covers the guards.
+- **Upstream backports**: adapted `#36242` (`create_ba_proj` factory in
+  `qwen3_next.py` + `Qwen3_5GatedDeltaNet` override, fixing Qwen3-Next TP>1
+  `in_proj_ba` sharding), `#78248` (3D grid in `chunk_delta_h.py`, removing
+  the `N*H` `gridDim.y` limit) and `#74616` (`_prune_configs` in
+  `chunk_delta_h.py`/`chunk_o.py`). `#37448`/`#64999`/`#74099` are not
+  applicable in this fork; `#65186`/`#37975` are deferred (blocked).
+- **Qwen3.6-35B-A3B on sm_61, validated on real frankenrig** (2027-01-01):
+  GPTQ-Int4 `palmfuture/Qwen3.6-35B-A3B-GPTQ-Int4` (only routed MoE experts
+  int4, everything else fp16 via `--dtype half`) at TP=8 with the recipe in
+  the README; tool calling, reasoning, 4.8K-token needle answers and prefix
+  caching verified. **`--attention-backend TRITON_ATTN` is required**: the
+  default `CUDA_PAGED_ATTN` decode path is broken on sm_61 for Qwen3.5-family
+  hybrid GDN models (pre-existing on `main`, exonerated #17 changes, GPTQ/MoE,
+  TP=8, prefix caching and the checkpoint; exact decode defect not isolated).
+  See [docs/pascal-fla-gdn-feasibility.md](docs/pascal-fla-gdn-feasibility.md)
+  and the README's
+  [Qwen3.6 recipe](README.md#run-qwen36-35b-a3b-on-8x-p104-100).
+
 ## 5. Documentation index
 
 The MkDocs documentation tree (`mkdocs.yaml`) has been removed from this fork;
-`docs/` keeps the README logo assets and the #18 and #15 reports. The remaining
-in-repo documentation is:
+`docs/` keeps the README logo assets and the #18, #15 and #17 reports. The
+remaining in-repo documentation is:
 
 | Path | Covers |
 |---|---|
-| [README.md](README.md) | Overview; authoritative validated build/run path (P40 recipes and 8x P104-100 256K-context recipe; see Pascal notes) |
+| [README.md](README.md) | Overview; authoritative validated build/run path (P40 recipes, 8x P104-100 256K-context recipe and Qwen3.6-35B-A3B recipe; see Pascal notes) |
 | [docker/README.md](docker/README.md) | Supported Pascal Docker build recipe: pinned base images, precompiled extension artifact, build/publish workflow, caching/parallelism timings, optional slim test target, smoke-run notes, #2 256K long-context QA note |
 | [docs/pascal-offload-feasibility.md](docs/pascal-offload-feasibility.md) | #18 spike report: measured frankenrig baseline (PCIe Gen1 ×4 ~0.8 GB/s/GPU, UVA on sm_61, SATA storage), offloader audit and backports, resident-vs-UVA-vs-prefetch benchmark matrix and failures, storage-streaming no-go, go/no-go envelopes for #13/#19, known gaps |
 | [docs/pascal-quantization-feasibility.md](docs/pascal-quantization-feasibility.md) | #15 report: capability gates and per-scheme floors, 8 upstream software-dequant/online-requant PRs (all inert on current sm_61 paths), Qwen4 FP8 / NemoChonk MXFP4 envelopes, prototype P1–P3, #15 implementation and real sm_61 validation (§2.6) |
+| [docs/pascal-fla-gdn-feasibility.md](docs/pascal-fla-gdn-feasibility.md) | #17 report: FLA/GDN 48 KiB compile audit and guards, `#36242`/`#78248`/`#74616` backports, Qwen3.6-35B-A3B checkpoint/format analysis, canonical baseline, validated `TRITON_ATTN` serving recipe, `CUDA_PAGED_ATTN` hybrid-decode root-cause diagnosis, open items |
 
 ## 6. Build, test, lint and workflow
 
@@ -231,6 +265,10 @@ Fork-added tests:
 - `tests/kernels/moe/test_moe.py::test_host_resident_weights_take_sorted_path` (#18 host-resident MoE sorted path)
 - `tests/model_executor/test_pascal_quantization_gating.py` (#15 AWQ/compressed-tensors capability, routing and MoE gating)
 - `tests/kernels/quantization/test_awq.py` (#15 additions: `#63590` dequantize parity test and sm_61 decode routing test)
+- `tests/kernels/test_pascal_fla_sm61_guards.py` (#17 FLA/GDN sm_61 shared-memory guards)
+- `tests/kernels/fla/test_gdn_autotune_prune.py` (#17 `#74616` autotune pruning)
+- `tests/kernels/fla/test_chunk_gated_delta_rule.py` (#17 adapted `#78248` 3D-grid test)
+- `tests/model_executor/test_qwen3_gdn_ba_proj_sharding.py` (#17 `#36242` `in_proj_ba` sharding)
 
 **Test-run tips (Docker test image):**
 
@@ -279,8 +317,9 @@ The validated worked examples are the README's Docker recipes:
 [Build the Docker image](README.md#build-the-docker-image),
 [Run Qwen3-ASR on P40](README.md#run-qwen3-asr-on-p40),
 [Run MinerU2.5 on P40](README.md#run-mineru25-on-p40),
-[Run Voxtral Mini 4B on P40](README.md#run-voxtral-mini-4b-on-p40), and
-[Run a 256K-context model on 8x P104-100](README.md#run-a-256k-context-model-on-8x-p104-100).
+[Run Voxtral Mini 4B on P40](README.md#run-voxtral-mini-4b-on-p40),
+[Run a 256K-context model on 8x P104-100](README.md#run-a-256k-context-model-on-8x-p104-100),
+and [Run Qwen3.6-35B-A3B on 8x P104-100](README.md#run-qwen36-35b-a3b-on-8x-p104-100).
 The P40 is one documented Pascal GPU — check the actual GPU in the live
 environment rather than assuming a P40.
 
@@ -358,6 +397,53 @@ environment rather than assuming a P40.
 - Hardware limits are unchanged: no FP8/FP4 tensor cores, no native BF16,
   48 KiB shared-memory limit per block. Detailed report and validation
   evidence: [docs/pascal-quantization-feasibility.md](docs/pascal-quantization-feasibility.md).
+
+**FLA/GDN and Qwen3.6-35B-A3B (#17):**
+
+- The FLA/GDN sm_61 compile audit (2,532 rows) found one 48 KiB violation:
+  `chunk_scaled_dot_kkt` BK=128 in fp32 mode (65,536 B). The branch adds
+  `PRE_AMPERE_MAX_SHARED_MEMORY_BYTES = 49152` + `is_pre_ampere_cuda()` in
+  `fla/ops/utils.py` and a pre-Ampere `early_config_prune` keeping BK=32/64
+  (post-cap max 32,768 B; CC >= 8.0 unchanged). All other audited FLA kernels
+  fit (`chunk_o`/KDA `chunk_gla_fwd_kernel_o` at the 49,152 B limit;
+  `chunk_delta_h`/`wy_fast` 32,768 B; `solve_tril` ≤10,240 B; `cumsum`
+  24,576 B; `fused_recurrent` 256 B). Low-warp configs still spill to local
+  memory.
+- Branch `17-pascal-fla-gdn` (code `37afbfc76`, `368c453aa`; merge of `main`
+  at `001d1b67f`) backports adapted `#36242` (Qwen3-Next `in_proj_ba`
+  sharding; Qwen3.5 override), `#78248` (`chunk_delta_h` 3D grid) and
+  `#74616` (`chunk_delta_h`/`chunk_o` autotune pruning), and adds the four #17
+  tests listed in §6. Not yet merged into `main`.
+- **Qwen3.6-35B-A3B recipe** (real sm_61, 8× P104-100, 2027-01-01): GPTQ-Int4
+  `palmfuture/Qwen3.6-35B-A3B-GPTQ-Int4` (only routed MoE experts int4;
+  everything else BF16 loaded fp16), TP=8, `--dtype half --enforce-eager
+  --max-model-len 8192 --gpu-memory-utilization 0.75 --language-model-only`,
+  tool parser `qwen3_coder`, reasoning parser `qwen3`, **plus
+  `--attention-backend TRITON_ATTN`** and prefix caching
+  `--enable-prefix-caching --mamba-cache-mode align`. Exact command and
+  measurements: [README](README.md#run-qwen36-35b-a3b-on-8x-p104-100) and
+  [docs/pascal-fla-gdn-feasibility.md](docs/pascal-fla-gdn-feasibility.md).
+  - Measured on the branch test image `vllm-pascal:17-sm61-test`
+    (`0.1.dev14646+g368c453aa`): health 395 s, model load 186.2 s, KV 0.87 GiB
+    / 22,848 tokens, block 272, peak 6,909 MiB of 8,192 MiB per GPU, warm
+    sky TTFT 1.333 s / decode 1.625 tok/s, needle 1,715/3,393/4,872 tokens
+    all `7641`, tool calls parse (`finish_reason=tool_calls`), reasoning
+    separated (`message.reasoning`/`message.content`), prefix-cache hits
+    return correct answers.
+  - **Caveat (pre-existing on `main`)**: the default `CUDA_PAGED_ATTN` decode
+    path on sm_61 is wrong for Qwen3.5-family hybrid GDN models (tool calls
+    not parsed, wrong needle answers, token-0 loops, corrupt cached-prefix
+    reuse). Exonerated: #17 changes (canonical and branch images byte-identical
+    on 18/18 controls), GPTQ/MoE, TP=8, prefix caching/chunked prefill and the
+    checkpoint. Use `TRITON_ATTN`; the exact decode defect is a follow-up.
+  - Only GPTQ-Int4 is viable on sm_61/TP=8: AWQ-MoE is rejected below CC 75
+    (#15), compressed-tensors W4A16 MoE computes 0 w2 groups at TP=8
+    (`64 // 128 = 0`), GGUF is unsupported, and full BF16/FP16 (~72 GB) does
+    not fit disk/VRAM (RAM expert offload untested).
+  - Cold Triton compile is slow: set `VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS=2400`
+    and mount a persistent `TRITON_CACHE_DIR` (first warm-up request ~450 s);
+    `--mamba-cache-mode all` is rejected (use `align`, which logs an
+    "experimental" warning).
 
 **Build/run gotchas:**
 
