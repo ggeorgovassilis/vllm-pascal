@@ -352,18 +352,18 @@ def kernel_unified_attention_2d(
         # m_j : (BLOCK_M,)
         m_j = tl.maximum(M, tl.max(S, axis=1))
 
-        # For sliding window there's a chance the max is -inf due to masking of
-        # the entire row. In this case we need to set m_j 0 to avoid NaN
-        m_j = tl.where(m_j > float("-inf"), m_j, 0.0)
+        # Keep an empty row's maximum at -inf for later tiles; use a finite
+        # shift only for the exponent arithmetic below.
+        safe_m_j = tl.where(m_j > float("-inf"), m_j, 0.0)
 
         # P : (BLOCK_M, TILE_SIZE)
-        P = tl.exp(S - m_j[:, None])
+        P = tl.exp(S - safe_m_j[:, None])
 
         # l_j : (BLOCK_M,)
         l_j = tl.sum(P, axis=1)
 
         # alpha : (BLOCK_M, )
-        alpha = tl.exp(M - m_j)
+        alpha = tl.exp(M - safe_m_j)
 
         # acc : (BLOCK_M, HEAD_SIZE_PADDED)
         acc = acc * alpha[:, None]
@@ -450,6 +450,11 @@ def kernel_unified_attention_3d(
     USE_MM_PREFIX: tl.constexpr,  # bool
     MAX_MM_RANGES: tl.constexpr,  # int
     mm_prefix_range_ptr,  # [num_seqs] - prefix length for each sequence
+    # 3D only: split the sliding window's tiles, not the whole sequence, into
+    # segments so every segment does useful work once seq_len exceeds the
+    # window. Enabled by the launcher for plain causal sliding windows only;
+    # ``reduce_segments`` must be launched with the same value.
+    WINDOW_SEGMENTS: tl.constexpr = False,
 ):
     q_block_global_idx = tl.program_id(0)
     kv_head_idx = tl.program_id(1)
@@ -476,9 +481,18 @@ def kernel_unified_attention_3d(
 
     # number of segments for this particular sequence
     num_segments = NUM_SEGMENTS_PER_SEQ
-    tiles_per_segment = cdiv_fn(seq_len, num_segments * TILE_SIZE)
-
-    if segm_idx * tiles_per_segment * TILE_SIZE >= seq_len:
+    if seq_len <= 0:
+        return
+    if WINDOW_SEGMENTS:
+        # Segments cover only the sliding window of the single decode query.
+        segm_base_tile = tl.maximum(seq_len - SLIDING_WINDOW, 0) // TILE_SIZE
+        segm_num_tiles = cdiv_fn(seq_len, TILE_SIZE) - segm_base_tile
+    else:
+        segm_base_tile = 0
+        segm_num_tiles = cdiv_fn(seq_len, TILE_SIZE)
+    tiles_per_segment = cdiv_fn(segm_num_tiles, num_segments)
+    num_active_segments = cdiv_fn(segm_num_tiles, tiles_per_segment)
+    if segm_idx >= num_active_segments:
         return
 
     offs_m = tl.arange(0, BLOCK_M)
@@ -580,8 +594,8 @@ def kernel_unified_attention_3d(
 
     # iterate through tiles (now limited to the sliding window range)
     for j in range(
-        max(segm_idx * tiles_per_segment, tile_start),
-        min((segm_idx + 1) * tiles_per_segment, tile_end),
+        max(segm_base_tile + segm_idx * tiles_per_segment, tile_start),
+        min(segm_base_tile + (segm_idx + 1) * tiles_per_segment, tile_end),
     ):
         seq_offset = j * TILE_SIZE + offs_t
         tile_mask = seq_offset < max_seq_prefix_len
@@ -703,18 +717,18 @@ def kernel_unified_attention_3d(
         # m_j : (BLOCK_M,)
         m_j = tl.maximum(M, tl.max(S, axis=1))
 
-        # For sliding window there's a chance the max is -inf due to masking of
-        # the entire row. In this case we need to set m_j 0 to avoid NaN
-        m_j = tl.where(m_j > float("-inf"), m_j, 0.0)
+        # Keep an empty row's maximum at -inf for later tiles; use a finite
+        # shift only for the exponent arithmetic below.
+        safe_m_j = tl.where(m_j > float("-inf"), m_j, 0.0)
 
         # P : (BLOCK_M, TILE_SIZE,)
-        P = tl.exp(S - m_j[:, None])
+        P = tl.exp(S - safe_m_j[:, None])
 
         # l_j : (BLOCK_M,)
         l_j = tl.sum(P, axis=1)
 
         # alpha : (BLOCK_M, )
-        alpha = tl.exp(M - m_j)
+        alpha = tl.exp(M - safe_m_j)
 
         # acc : (BLOCK_M, HEAD_SIZE_PADDED)
         acc = acc * alpha[:, None]
@@ -774,11 +788,19 @@ def reduce_segments(
     BLOCK_Q: tl.constexpr,  # int
     NUM_SEGMENTS_PER_SEQ: tl.constexpr,  # int
     USE_FP8: tl.constexpr,  # bool
+    # Must match the WINDOW_SEGMENTS / SLIDING_WINDOW the segments were
+    # produced with (see kernel_unified_attention_3d).
+    WINDOW_SEGMENTS: tl.constexpr = False,
+    SLIDING_WINDOW: tl.constexpr = 0,
     FP8_MIN: tl.constexpr = float8_info.min,
     FP8_MAX: tl.constexpr = float8_info.max,
 ):
     query_token_idx = tl.program_id(0)
     query_head_idx = tl.program_id(1)
+
+    # Graph padding must be rejected before sequence lookup or scratch access.
+    if query_token_idx >= tl.load(query_start_len_ptr + num_seqs):
+        return
 
     seq_idx = find_seq_idx(
         query_start_len_ptr, query_token_idx, num_seqs, BLOCK_Q, False
@@ -786,13 +808,19 @@ def reduce_segments(
 
     # sequence len for this particular sequence
     seq_len = tl.load(seq_lens_ptr + seq_idx)
+    if seq_len <= 0:
+        return
 
     # number of segments for this particular sequence
-    num_segments = NUM_SEGMENTS_PER_SEQ
-    tiles_per_segment = cdiv_fn(seq_len, num_segments * TILE_SIZE)
+    if WINDOW_SEGMENTS:
+        base_tile = tl.maximum(seq_len - SLIDING_WINDOW, 0) // TILE_SIZE
+        num_tiles = cdiv_fn(seq_len, TILE_SIZE) - base_tile
+    else:
+        num_tiles = cdiv_fn(seq_len, TILE_SIZE)
+    tiles_per_segment = cdiv_fn(num_tiles, NUM_SEGMENTS_PER_SEQ)
+    act_num_segments = cdiv_fn(num_tiles, tiles_per_segment)
 
     # create masks for subsequent loads
-    act_num_segments = cdiv_fn(seq_len, tiles_per_segment * TILE_SIZE)
     segm_mask = tl.arange(0, NUM_SEGMENTS_PER_SEQ) < tl.full(
         [NUM_SEGMENTS_PER_SEQ], act_num_segments, dtype=tl.int32
     )
@@ -805,11 +833,16 @@ def reduce_segments(
         + tl.arange(0, NUM_SEGMENTS_PER_SEQ)
     )
     segm_max = tl.load(segm_max_ptr + segm_offset, mask=segm_mask, other=float("-inf"))
+    segm_expsum = tl.load(segm_expsum_ptr + segm_offset, mask=segm_mask, other=0.0)
+    # Empty segments must not set the maximum. Unvisited segments retain
+    # the M=-inf,L=1 initial state.
+    valid_segment = segm_mask & (segm_expsum > 0) & (segm_max != float("-inf"))
+    segm_max = tl.where(valid_segment, segm_max, float("-inf"))
     overall_max = tl.max(segm_max)
 
     # load and rescale segment exp sums
-    segm_expsum = tl.load(segm_expsum_ptr + segm_offset, mask=segm_mask, other=0.0)
-    segm_expsum = segm_expsum * tl.exp(segm_max - overall_max)
+    segment_scale = tl.where(valid_segment, tl.exp(segm_max - overall_max), 0.0)
+    segm_expsum = segm_expsum * segment_scale
     overall_expsum = tl.sum(segm_expsum)
 
     # load, rescale, and add segment attention outputs
@@ -825,7 +858,7 @@ def reduce_segments(
         mask=segm_mask[:, None] & dim_mask[None, :],
         other=0.0,
     )
-    segm_output *= tl.exp(segm_max - overall_max)[:, None]
+    segm_output *= segment_scale[:, None]
     acc_sum = tl.sum(segm_output, axis=0)
     # safely divide by overall_expsum, returning 0.0 if overall_expsum is 0
     acc = tl.where(overall_expsum == 0.0, 0.0, acc_sum / overall_expsum)
@@ -948,6 +981,10 @@ def unified_attention(
     # Optional tensor for prefix lengths (PrefixLM support)
     mm_prefix_range=None,
     use_alibi_sqrt=False,
+    # Split only the sliding window's tiles into the 3D segments (see
+    # WINDOW_SEGMENTS). Takes effect only for plain causal sliding windows;
+    # False forces the whole-sequence split (for testing and A/B runs).
+    window_aware_segments: bool = True,
 ):
     assert causal, "Only causal attention is supported"
     assert q_descale is None, "Q scales not supported"
@@ -1051,8 +1088,9 @@ def unified_attention(
     # 1. No intermediate tiled softmax buffers for the 3D kernel have been allocated, or
     # 2. The batch includes at least one prefill request, or
     # 3. The number of sequences exceeds the configured threshold, or
-    # 4. Batch invariance is enabled
-    if (
+    # 4. Batch invariance is enabled, or
+    # 5. The split-K scratch has fewer rows than query tokens
+    use_3d = not (
         seq_threshold_3D is None
         or num_par_softmax_segments is None
         or softmax_segm_output is None
@@ -1061,7 +1099,24 @@ def unified_attention(
         or max_seqlen_q > 1
         or num_seqs > seq_threshold_3D
         or is_batch_invariant
-    ):
+    )
+    if use_3d and softmax_segm_max.shape[0] < q.shape[0]:
+        logger.debug_once("Split-K scratch rows < query tokens; using 2D.")
+        use_3d = False
+
+    # With a sliding window, splitting the whole sequence into segments leaves
+    # most of them outside the window once seq_len exceeds it. For a plain
+    # causal window and one query token per sequence (what the 3D segment
+    # layout assumes), split only the window's tiles instead. Every other case
+    # keeps the whole-sequence split.
+    window_segments = bool(
+        use_3d
+        and window_aware_segments
+        and max_seqlen_q == 1
+        and sliding_window_val > 0
+        and not use_mm_prefix
+    )
+    if not use_3d:
         kernel_unified_attention_2d[
             (
                 total_num_q_blocks,
@@ -1168,6 +1223,7 @@ def unified_attention(
             num_seqs=num_seqs,
             BLOCK_M=BLOCK_M,
             NUM_SEGMENTS_PER_SEQ=num_par_softmax_segments,
+            WINDOW_SEGMENTS=window_segments,
         )
         reduce_segments[(q.shape[0], num_query_heads)](
             output_ptr=kernel_out,
@@ -1187,6 +1243,8 @@ def unified_attention(
             query_start_len_ptr=cu_seqlens_q,
             BLOCK_Q=BLOCK_Q,
             NUM_SEGMENTS_PER_SEQ=num_par_softmax_segments,
+            WINDOW_SEGMENTS=window_segments,
+            SLIDING_WINDOW=sliding_window_val if window_segments else 0,
             USE_FP8=output_scale is not None,
         )
 
