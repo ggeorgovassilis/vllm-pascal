@@ -15,8 +15,8 @@ merged upstream.
 | GitHub parent | <https://github.com/uaysk/vllm-pascal> |
 | Upstream | <https://github.com/vllm-project/vllm> |
 | Fork base | `5d6aae457` — upstream vLLM through ~March 2026 |
-| HEAD (`main`) | `f639b496e` "Merge Pascal torch cu126 wheels for sm_61 (#12)" |
-| `#2` branch | `2-sm61-256k-context` (code commits `176e0d040`, `736ba6f39`, `553ffa3f0` + docs commits starting at `45a70869f` on top of `main`); not merged as of 2026-12-31 |
+| HEAD (`main`) | `8b74299f5` "docs: correct sm_61 256K branch and commit references (#2)" |
+| `#2` branch | `2-sm61-256k-context` (code commits `176e0d040`, `736ba6f39`, `553ffa3f0` + docs commits starting at `45a70869f`); merged into `main` (tip `8b74299f5`) |
 | Tags | none in this clone (`git describe --tags` fails) |
 
 Five commits by `uaysk` sit on `5d6aae457`, ending at `36e14f2c1`: `148ea5381`
@@ -86,8 +86,8 @@ All changes are in `5d6aae457..36e14f2c1` (44 files, +2846/−149):
 
 Follow-up Pascal work merged into `main` after `36e14f2c1` is in
 `36e14f2c1..f639b496e` (#6–#12: sm_61 shared-memory guards, cu126 torch stack,
-Docker recipe). The unmerged #2 branch `2-sm61-256k-context` (code commits
-through `553ffa3f0`; docs from `45a70869f`) adds:
+Docker recipe). The #2 branch `2-sm61-256k-context` (now merged into `main`;
+code commits through `553ffa3f0`; docs from `45a70869f`) adds:
 
 - **Long-context attention routing and bounded fallbacks**: Pascal
   `context_attention_fwd` runs the sm_61-tiled Triton `_fwd_kernel` when the
@@ -250,9 +250,8 @@ environment rather than assuming a P40.
   `tests/v1/attention/test_pascal_sm61_guards.py`).
 - [#2](https://github.com/ggeorgovassilis/vllm-pascal/issues/2) sm_61: 256K
   context (`max_model_len=262144`) cannot start on 8x P104-100 — V0 profile_run
-  OOM with chunked prefill disabled — **fixed and validated on branch
-  `2-sm61-256k-context` (code `553ffa3f0`, docs from `45a70869f`); pending
-  review/merge as of 2026-12-31**. Startup, 297,008-token KV cache
+  OOM with chunked prefill disabled — **closed/Done**; fixed on `main` (code
+  `553ffa3f0`, docs from `45a70869f`). Startup, 297,008-token KV cache
   (1.13x concurrency),
   261K-token serving, prefix caching/chunked prefill and `TRITON_ATTN`
   regressions all validated on real sm_61; see the #2 note in
@@ -261,5 +260,4 @@ environment rather than assuming a P40.
 
 Both were originally filed against the old `ghcr.io/sasha0552/vllm:v0.9.0` image
 (V0 engine + XFormers), **not** the V1-only tree at `main`. #1 is resolved in
-`main`; #2 was re-validated against V1 `f639b496e` and fixed on the branch
-above.
+`main`; #2 was re-validated against V1 and is now resolved/merged in `main`.
