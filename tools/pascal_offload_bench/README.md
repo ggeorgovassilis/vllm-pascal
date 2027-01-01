@@ -181,4 +181,6 @@ offload win shows up in `Model loading took X GiB` and in
 Offload adds PCIe traffic per forward pass, so throughput is bounded by the
 measured link: ~0.81 GB/s host→device and ~0.84 GB/s device→host per GPU
 (aggregate ~4.4–5.1 GB/s pinned across 8 GPUs), UVA reads/writes at the same
-rate. See the #18 issue comments for the measured results table.
+rate. See the #18 issue comments for the raw measured results and
+[`docs/pascal-offload-feasibility.md`](../../docs/pascal-offload-feasibility.md)
+for the full results matrix, interpretation and go/no-go envelopes.

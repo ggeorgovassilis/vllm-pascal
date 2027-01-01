@@ -56,8 +56,10 @@ Top level:
 | `tools/`, `scripts/` | `check_repo.sh`, `pre_commit/` helpers, utility scripts |
 | `docker/`, `.github/` | Dockerfiles and GitHub Actions workflows |
 
-`docs/`, `mkdocs.yaml`, `examples/`, `benchmarks/`, `.buildkite/` and `.gemini/`
-were removed from this fork as non-runtime paths.
+The MkDocs documentation tree (`mkdocs.yaml`, `examples/`, `benchmarks/`,
+`.buildkite/`, `.gemini/`) was removed from this fork as non-runtime paths;
+`docs/` retains the README logo assets and the #18 offload feasibility report
+(`docs/pascal-offload-feasibility.md`).
 
 Inside `vllm/`:
 
@@ -106,15 +108,24 @@ New public entry points:
 - `AttentionBackendEnum.CUDA_PAGED_ATTN` (backend name `CUDA_PAGED_ATTN`).
 - `NoRepeatNGramLogitsProcessor` / `MinerULogitsProcessor` builtin logits processor.
 
+The #18 spike branch `18-pascal-offload-feasibility` (not merged into `main`)
+adds the Batch 1 offloader backports (`#37699`, `#37178`, `#40432`, `#54975`),
+an adapted `#62054` host-resident sorted MoE path, two `torch_utils.py`
+custom-op annotation fixes (`-> None` and fixed-length tuple returns), and the
+`tools/pascal_offload_bench/` benchmark harness; see
+[docs/pascal-offload-feasibility.md](docs/pascal-offload-feasibility.md).
+
 ## 5. Documentation index
 
-The MkDocs documentation (`docs/` and `mkdocs.yaml`) has been removed from this
-fork. The remaining in-repo documentation is:
+The MkDocs documentation tree (`mkdocs.yaml`) has been removed from this fork;
+`docs/` keeps the README logo assets and the #18 report. The remaining in-repo
+documentation is:
 
 | Path | Covers |
 |---|---|
 | [README.md](README.md) | Overview; authoritative validated build/run path (P40 recipes and 8x P104-100 256K-context recipe; see Pascal notes) |
 | [docker/README.md](docker/README.md) | Supported Pascal Docker build recipe: pinned base images, precompiled extension artifact, build/publish workflow, caching/parallelism timings, optional slim test target, smoke-run notes, #2 256K long-context QA note |
+| [docs/pascal-offload-feasibility.md](docs/pascal-offload-feasibility.md) | #18 spike report: measured frankenrig baseline (PCIe Gen1 ×4 ~0.8 GB/s/GPU, UVA on sm_61, SATA storage), offloader audit and backports, resident-vs-UVA-vs-prefetch benchmark matrix and failures, storage-streaming no-go, go/no-go envelopes for #13/#19, known gaps |
 
 ## 6. Build, test, lint and workflow
 
@@ -183,6 +194,9 @@ Fork-added tests:
 - `tests/v1/attention/test_pascal_sm61_guards.py` (48 KiB guards)
 - `tests/v1/attention/test_pascal_long_context_attention.py` (#2 long-context routing/fallbacks)
 - `tests/platforms/test_pascal_compile_backend.py` (#2 pre-Volta eager compile backend)
+- `tests/model_executor/offloader/test_base.py`, `tests/model_executor/offloader/test_prefetch.py` (#18 offloader backports)
+- `tests/utils_/test_torch_utils.py` (#18 custom-op annotation fixes)
+- `tests/kernels/moe/test_moe.py::test_host_resident_weights_take_sorted_path` (#18 host-resident MoE sorted path)
 
 **Benchmark**: `vllm bench serve --backend vllm --model <model> --dataset-name
 sharegpt --dataset-path <path> ...` (subcommands: latency, serve, throughput,
@@ -227,6 +241,29 @@ environment rather than assuming a P40.
   enabled by default in V1; 256K serves with flat GPU memory.
 - Prefill on 8x P104-100 is slow: 4K ~34 s, 16K ~75 s, 128K ~19 min, 261K
   ~66 min; speed tuning is separate work.
+
+**RAM offloading (#18):**
+
+- On 8x P104-100 the measured link is PCIe Gen1 ×4: ~0.8 GB/s per GPU pinned
+  (~5 GB/s aggregate across 8 GPUs; pageable much lower). RAM offload is a
+  capacity feature, not a speed feature: decode costs ≈1.1–1.2 s per GiB of
+  offloaded read per token at TP=1 (~0.15–0.25 s per GiB of total traffic at
+  TP=8 pinned).
+- UVA works on sm_61 (`UnifiedAddressing=1`); selective UVA expert offload is
+  the only tolerable MoE path (3.7× faster than prefetching all experts in the
+  #18 granite run), while prefetch is the better dense prefill path but still
+  PCIe-bound. Prefetch roughly doubles pinned host memory (~2×) and its
+  `StaticBufferPool` is not reflected in `Available KV cache memory`; keep
+  pinned offload ≤~25 GB on the 62 GiB host and lower util/`--max-num-seqs`
+  when tight.
+- Storage streaming is a no-go on the SATA-only frankenrig (~0.52 GB/s
+  sequential, 18–29 MB/s random 4K QD1, no NVMe) for both general
+  `mode="disk"` and upstream PLE `disk_offload`; revisit on NVMe + a model that
+  exceeds RAM.
+- `vllm-pascal:5-sm61` on frankenrig predates the #2 eager-compile fixes
+  (`bf7289df1`); rebuild it from this branch/`main` before use.
+- Measured tables, model-by-model go/no-go envelopes (#13/#19) and gaps:
+  [docs/pascal-offload-feasibility.md](docs/pascal-offload-feasibility.md).
 
 **Build/run gotchas:**
 
