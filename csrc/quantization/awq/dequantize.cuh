@@ -15,7 +15,11 @@ namespace vllm {
 namespace awq {
 
 __device__ uint4 dequantize_s4_to_fp16x2(uint32_t const& source) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 750
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 530
+  // f16x2 arithmetic (sub.f16x2 / fma.rn.f16x2) and lop3.b32 require
+  // sm_53 / sm_50. Pascal sm_61 supports them natively, so the AWQ
+  // dequantize kernel can run there; the Turing+ AWQ GEMM kernel keeps its
+  // own __CUDA_ARCH__ < 750 guard in gemm_kernels.cu.
   assert(false);
 #else
   uint4 result;

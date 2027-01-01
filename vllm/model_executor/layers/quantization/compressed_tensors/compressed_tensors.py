@@ -114,7 +114,10 @@ class CompressedTensorsConfig(QuantizationConfig):
 
     @classmethod
     def get_min_capability(cls) -> int:
-        return 70
+        # The config-level floor is lowered for the Pascal-capable WNA16
+        # scheme (CC >= 60). Every concrete scheme still enforces its own
+        # minimum capability in get_scheme() / CompressedTensorsMoEMethod.
+        return 60
 
     def get_name(self) -> QuantizationMethods:
         return "compressed-tensors"
@@ -596,7 +599,15 @@ class CompressedTensorsConfig(QuantizationConfig):
         if self._is_mxfp4(weight_quant):
             return CompressedTensorsW4A16Mxfp4()
 
-        if self._is_fp8_w4a8_sm90(weight_quant, input_quant):
+        if (
+            self._is_fp8_w4a8(weight_quant, input_quant)
+            and input_quant.type == QuantizationType.FLOAT
+        ):
+            # W4A8 FP8 (INT4 weights + FP8 activations) kernels require
+            # Hopper (sm_90) exactly.
+            self._check_scheme_supported(
+                CompressedTensorsW4A8Fp8.get_min_capability(), match_exact=True
+            )
             return CompressedTensorsW4A8Fp8(
                 num_bits=weight_quant.num_bits,
                 strategy=weight_quant.strategy,
@@ -940,6 +951,14 @@ class CompressedTensorsKVCacheMethod(BaseKVCacheMethod):
         """
         if kv_cache_scheme is None:
             return
+
+        # FP8 KV cache requires native FP8 support (Ada+, CC >= 8.9). The
+        # config-level floor (60) only covers the WNA16 weight scheme, so
+        # enforce the FP8 KV-cache minimum here for compressed-tensors
+        # checkpoints that carry a kv_cache_scheme.
+        CompressedTensorsConfig._check_scheme_supported(
+            CompressedTensorsW8A8Fp8.get_min_capability()
+        )
 
         type_ = kv_cache_scheme.get("type")
         num_bits = kv_cache_scheme.get("num_bits")
