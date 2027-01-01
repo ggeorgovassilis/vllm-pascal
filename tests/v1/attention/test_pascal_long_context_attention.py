@@ -103,7 +103,6 @@ def _make_case(cases, num_heads, num_kv_heads, head_size, dtype=torch.float32,
     case = _base_inputs(
         cases, num_heads, num_kv_heads, head_size, dtype, block_size, x
     )
-    num_reqs = len(cases)
     q_lens, p_lens, s_lens = case["q_lens"], case["p_lens"], case["s_lens"]
     num_blocks = case["k_cache"].shape[0]
     perm = torch.randperm(num_blocks, dtype=torch.int32)
@@ -187,8 +186,7 @@ def _reference(case, sliding_window=0, alibi_slopes=None, skip_decode=False):
     return out
 
 
-def _call_context(case, **extra):
-    out = torch.zeros_like(case["q"])
+def _context_kwargs(case, **extra):
     kwargs = dict(
         kv_cache_dtype="auto",
         k_cache=case["k_cache"],
@@ -202,10 +200,35 @@ def _call_context(case, **extra):
         v_scale=torch.tensor(1.0),
     )
     kwargs.update(extra)
+    return kwargs
+
+
+def _call_context(case, **extra):
+    out = torch.zeros_like(case["q"])
     prefix_prefill.context_attention_fwd(
-        case["q"], case["k"], case["v"], out, **kwargs
+        case["q"], case["k"], case["v"], out, **_context_kwargs(case, **extra)
     )
     return out
+
+
+def _make_cached_case(
+    cases, num_heads, num_kv_heads, head_size, dtype=torch.float32,
+    block_size=16, x=8, seed=0,
+):
+    """Like _make_case, but the whole sequence (context + current chunk) is
+    written into the paged caches, as required by the cached-KV path."""
+    case = _make_case(
+        cases, num_heads, num_kv_heads, head_size, dtype, block_size, x, seed
+    )
+    for i, s_len in enumerate(case["s_lens"]):
+        for pos in range(s_len):
+            blk = int(case["block_table"][i, pos // block_size])
+            off = pos % block_size
+            case["k_cache"][blk, :, :, off, :] = case["full_keys"][i][pos].reshape(
+                num_kv_heads, head_size // x, x
+            )
+            case["v_cache"][blk, :, :, off] = case["full_values"][i][pos]
+    return case
 
 
 def test_prefix_prefill_routes_pascal_to_tiled_triton(monkeypatch):
@@ -521,3 +544,150 @@ def test_pascal_guards_still_reject_fp8_and_block_ptr(monkeypatch):
             max_seq_len=1, max_query_len=1, k_scale=None, v_scale=None,
             is_block_table_ptr=True,
         )
+
+
+@pytest.mark.parametrize(
+    "capability,block_size,expected_tile,num_warps",
+    [
+        ((6, 1), 16, (64, 32), 8),
+        ((6, 1), 272, (64, 32), 8),
+        ((6, 1), 544, (64, 32), 8),
+        ((8, 9), 16, (128, 64), 4),
+        ((8, 9), 272, (128, 64), 4),
+        ((8, 9), 544, (128, 64), 4),
+    ],
+)
+def test_prefix_prefill_nonstandard_block_size_tiles(
+    monkeypatch, capability, block_size, expected_tile, num_warps
+):
+    """#54194: prefix-prefill tiling is independent of the KV page size.
+
+    Non-power-of-2 pages (272/544 for Mamba-aligned hybrid models) use the
+    same starting tile as power-of-2 pages; on sm_61 the 48 KiB guard shrinks
+    it to the same tile used for power-of-2 pages.
+    """
+    monkeypatch.setattr(
+        prefix_prefill, "current_platform", FakeCudaPlatform(capability)
+    )
+    kernel = SpyKernel()
+    fallback = []
+    monkeypatch.setattr(prefix_prefill, "_fwd_kernel", kernel)
+    monkeypatch.setattr(
+        prefix_prefill, "_run_torch_sdpa_prefix_prefill",
+        lambda *a, **k: fallback.append(k),
+    )
+    case = _base_inputs([(8, 16)], 4, 1, 128, torch.float16, block_size=block_size)
+    _call_context(case, sliding_window=32)
+    assert not fallback
+    assert len(kernel.launches) == 1
+    kwargs = kernel.launches[0]["kwargs"]
+    assert (kwargs["BLOCK_M"], kwargs["BLOCK_N"]) == expected_tile
+    assert kwargs["BLOCK_SIZE"] == 32
+    assert kwargs["BLOCK_DMODEL"] == 128
+    assert kwargs["PHYSICAL_BLOCK_SIZE"] == block_size
+    assert kwargs["num_warps"] == num_warps
+
+
+@pytest.mark.parametrize(
+    "block_size,expected_align",
+    [(16, 32), (32, 32), (48, 96), (272, 544), (544, 544)],
+)
+def test_prefix_prefill_swa_ctx_skip_align(monkeypatch, block_size, expected_align):
+    """#63867: CTX_SKIP_ALIGN is lcm(TRITON_BLOCK_SIZE, page size)."""
+    monkeypatch.setattr(
+        prefix_prefill, "current_platform", FakeCudaPlatform((6, 1))
+    )
+    kernel = SpyKernel()
+    fallback = []
+    monkeypatch.setattr(prefix_prefill, "_fwd_kernel", kernel)
+    monkeypatch.setattr(
+        prefix_prefill, "_run_torch_sdpa_prefix_prefill",
+        lambda *a, **k: fallback.append(k),
+    )
+    case = _base_inputs([(8, 16)], 4, 1, 128, torch.float16, block_size=block_size)
+    _call_context(case, sliding_window=32)
+    assert not fallback
+    assert len(kernel.launches) == 1
+    kwargs = kernel.launches[0]["kwargs"]
+    assert kwargs["CTX_SKIP_ALIGN"] == expected_align
+    assert kwargs["SLIDING_WINDOW"] == 32
+    assert kwargs["PHYSICAL_BLOCK_SIZE"] == block_size
+
+
+def test_prefix_prefill_cached_kv_routes_kv_from_cache(monkeypatch):
+    """#48257: context_attention_fwd(q, None, None, ...) reads K/V from cache."""
+    monkeypatch.setattr(
+        prefix_prefill, "current_platform", FakeCudaPlatform((6, 1))
+    )
+    kernel = SpyKernel()
+    fallback = []
+    monkeypatch.setattr(prefix_prefill, "_fwd_kernel", kernel)
+    monkeypatch.setattr(
+        prefix_prefill, "_run_torch_sdpa_prefix_prefill",
+        lambda *a, **k: fallback.append(k),
+    )
+    case = _base_inputs([(8, 16)], 4, 1, 128, torch.float16)
+    out = torch.zeros_like(case["q"])
+    prefix_prefill.context_attention_fwd(
+        case["q"], None, None, out, **_context_kwargs(case)
+    )
+    assert not fallback
+    assert len(kernel.launches) == 1
+    kwargs = kernel.launches[0]["kwargs"]
+    assert kwargs["KV_FROM_CACHE"] is True
+    assert kwargs["BLOCK_M"] == 64
+    assert kwargs["BLOCK_N"] == 32
+    assert kwargs["BLOCK_DMODEL"] == 128
+    # num_kv_heads comes from the k_cache (1), not the dense k input.
+    assert kwargs["num_queries_per_kv"] == 4
+    assert kwargs["num_warps"] == 8
+    # Mixed None/tensor K/V is rejected up front.
+    with pytest.raises(AssertionError):
+        prefix_prefill.context_attention_fwd(
+            case["q"], None, case["v"], out, **_context_kwargs(case)
+        )
+
+
+def test_prefix_prefill_cached_kv_large_head_routes_to_torch(monkeypatch):
+    """#48257: the sm_61 torch fallback also learns the cached-KV case."""
+    monkeypatch.setattr(
+        prefix_prefill, "current_platform", FakeCudaPlatform((6, 1))
+    )
+    kernel = SpyKernel()
+    fallback = []
+    monkeypatch.setattr(prefix_prefill, "_fwd_kernel", kernel)
+    monkeypatch.setattr(
+        prefix_prefill, "_run_torch_sdpa_prefix_prefill",
+        lambda *a, **k: fallback.append(k),
+    )
+    case = _base_inputs([(8, 16)], 4, 1, 512, torch.float16)
+    out = torch.zeros_like(case["q"])
+    prefix_prefill.context_attention_fwd(
+        case["q"], None, None, out, **_context_kwargs(case)
+    )
+    assert len(kernel.launches) == 0
+    assert len(fallback) == 1
+    assert fallback[0]["kv_from_cache"] is True
+
+
+@pytest.mark.parametrize("sliding_window", [0, 8])
+def test_bounded_torch_prefix_fallback_cached_kv_matches_reference(sliding_window):
+    case = _make_cached_case([(20, 50), (7, 10)], 2, 1, 32, dtype=torch.float32, seed=6)
+    out = torch.zeros_like(case["q"])
+    prefix_prefill._run_torch_sdpa_prefix_prefill(
+        case["q"],
+        case["q"],  # placeholder for the unused dense K arg
+        case["q"],  # placeholder for the unused dense V arg
+        out,
+        case["k_cache"],
+        case["v_cache"],
+        case["block_table"],
+        case["b_start"],
+        case["b_seq"],
+        sm_scale=1.0 / (32**0.5),
+        sliding_window=sliding_window,
+        skip_decode=False,
+        kv_from_cache=True,
+    )
+    expected = _reference(case, sliding_window=sliding_window)
+    torch.testing.assert_close(out, expected, atol=1e-5, rtol=0)
