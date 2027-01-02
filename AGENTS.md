@@ -408,8 +408,6 @@ sweep, startup, mm-processor).
 The validated worked examples are the README's Docker recipes:
 [Build the Docker image](README.md#build-the-docker-image),
 [Run Qwen3-ASR on P40](README.md#run-qwen3-asr),
-[Run MinerU2.5 on P40](README.md#run-mineru25),
-[Run Voxtral Mini 4B on P40](README.md#run-voxtral-mini-4b),
 [Run a 256K-context model on 8x P104-100](README.md#run-a-256k-context-model),
 and [Run Qwen3.6-35B-A3B on 8x P104-100](README.md#run-qwen36-35b-a3b).
 The P40 is one documented Pascal GPU — check the actual GPU in the live

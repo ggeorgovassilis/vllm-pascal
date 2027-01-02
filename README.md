@@ -73,56 +73,6 @@ docker run --gpus all --rm -p 8010:8010 -e VLLM_WORKER_MULTIPROC_METHOD=spawn \
 
 To cache model weights between runs, mount the Hugging Face cache, e.g. `-v ~/.cache/huggingface:/root/.cache/huggingface` (the container runs as root). If the model is in a local Hugging Face snapshot directory, replace `Qwen/Qwen3-ASR-1.7B` with that path.
 
-### Run MinerU2.5
-
-`opendatalab/MinerU2.5-2509-1.2B` uses the existing `Qwen2-VL` model path in vLLM. The official model card recommends a logits processor for `no_repeat_ngram_size`; this fork includes that processor built in, so no extra `--logits-processors` flag is needed. Pascal (`sm_61`) does not support BF16; use `--dtype half` explicitly:
-
-```bash
-docker run --gpus all --rm -p 8011:8011 -e VLLM_WORKER_MULTIPROC_METHOD=spawn \
-  vllm-pascal:5-sm61 \
-  vllm serve opendatalab/MinerU2.5-2509-1.2B \
-    --host 0.0.0.0 --port 8011 --served-model-name mineru25 --dtype half \
-    --max-model-len 4096 --limit-mm-per-prompt '{"image":1}' \
-    --gpu-memory-utilization 0.85 --enforce-eager --max-num-seqs 1 \
-    --disable-log-stats --no-enable-prefix-caching --no-enable-chunked-prefill \
-    --no-async-scheduling
-```
-
-If the model is in a local Hugging Face snapshot directory, replace `opendatalab/MinerU2.5-2509-1.2B` with that path.
-
-Minimal extraction example with `mineru-vl-utils`:
-
-```bash
-python - <<'PY'
-from PIL import Image
-from mineru_vl_utils import MinerUClient
-
-client = MinerUClient(
-    backend="http-client",
-    server_url="http://127.0.0.1:8011",
-)
-
-image = Image.open("/path/to/page.png")
-blocks = client.two_step_extract(image)
-print(blocks[:3])
-PY
-```
-
-### Run Voxtral Mini 4B
-
-`Voxtral Mini 4B Realtime` support is included in this fork for Pascal. Use the same conservative runtime settings:
-
-```bash
-docker run --gpus all --rm -p 8012:8012 -e VLLM_WORKER_MULTIPROC_METHOD=spawn \
-  vllm-pascal:5-sm61 \
-  vllm serve mistralai/Voxtral-Mini-4B-Realtime-2602 \
-    --host 0.0.0.0 --port 8012 --served-model-name voxtral-mini-rt \
-    --enforce-eager --tokenizer-mode mistral --config-format mistral \
-    --load-format mistral --max-model-len 4096 --max-num-seqs 1 \
-    --gpu-memory-utilization 0.85 --disable-log-stats \
-    --no-enable-prefix-caching --no-enable-chunked-prefill --no-async-scheduling
-```
-
 ### Run a 256K-context model
 
 Serve `Qwen/Qwen3-4B-Instruct-2507` with a 262,144-token context. The #2 long-context fixes are merged into `main`; build `vllm-pascal:5-sm61` from `main`. Set `--tensor-parallel-size` to the number of GPUs; the example derives it from `nvidia-smi`:
