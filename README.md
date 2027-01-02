@@ -118,8 +118,8 @@ docker run -d --name qwen36 --gpus all --shm-size 4g \
 Use the port of the recipe you started, e.g.:
 
 ```bash
-curl http://127.0.0.1:8010/health
-curl http://127.0.0.1:8010/v1/models
+curl http://127.0.0.1:8023/health
+curl http://127.0.0.1:8023/v1/models
 ```
 
 ### Pascal runtime notes
