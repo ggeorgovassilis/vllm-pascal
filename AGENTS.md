@@ -15,7 +15,7 @@ merged upstream.
 | GitHub parent | <https://github.com/uaysk/vllm-pascal> |
 | Upstream | <https://github.com/vllm-project/vllm> |
 | Fork base | `5d6aae457` — upstream vLLM through ~March 2026 |
-| HEAD (`main`) | `a220b20cf` "Merge Pascal sm_61 FLA/GDN audit, backports and Qwen3.6-35B-A3B validation (#17)" (includes `5cd0561c4` merge of #15, `e104c7d2e` "agent", #15 commits `3f3087d1e`..`ed0235847`, `451df200d` (#18) and `6a4f2cbbf` (#15) docs recording the `vllm-pascal:5-sm61` rebuild from merged main, and #17 commits `37afbfc76`..`19a7114c7`) |
+| HEAD (`main`) | `a4b07edb2` "docs: mark #17 FLA/GDN branch merged into main" (on top of the #17 merge `a220b20cf` "Merge Pascal sm_61 FLA/GDN audit, backports and Qwen3.6-35B-A3B validation (#17)", which includes `5cd0561c4` merge of #15, `e104c7d2e` "agent", #15 commits `3f3087d1e`..`ed0235847`, `451df200d` (#18) and `6a4f2cbbf` (#15) docs recording the `vllm-pascal:5-sm61` rebuild from merged main, and #17 commits `37afbfc76`..`19a7114c7`) |
 | `#2` branch | `2-sm61-256k-context` (code commits `176e0d040`, `736ba6f39`, `553ffa3f0` + docs commits starting at `45a70869f`); merged into `main` (code+docs range `176e0d040`..`45a70869f`; main tip `69c820bee`) |
 | `#18` branch | `18-pascal-offload-feasibility` (commits `9ec9e8798`..`39dd57346`, incl. Batch 1 offloader backports, adapted `#62054`, `torch_utils.py` fixes, `tools/pascal_offload_bench/`); merged into `main` (merge commit `a51c34443`) |
 | `#15` branch | `15-pascal-quantization` (commits `3f3087d1e`..`ed0235847`: code `3f3087d1e`, report `cbfb4d9b0`, docs `ed0235847`); merged into `main` (merge commit `5cd0561c4`) |
