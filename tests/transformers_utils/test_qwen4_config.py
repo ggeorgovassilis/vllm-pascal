@@ -154,9 +154,7 @@ def _checkpoint_config_dict():
 
 
 def _write_config(tmp_path: Path, config_dict: dict) -> Path:
-    (tmp_path / "config.json").write_text(
-        json.dumps(config_dict), encoding="utf-8"
-    )
+    (tmp_path / "config.json").write_text(json.dumps(config_dict), encoding="utf-8")
     return tmp_path
 
 
@@ -468,6 +466,4 @@ def test_attention_layer_accounting_counts_indexed_attention(tmp_path):
         )
         == 30
     )
-    assert _ATTENTION_LAYER_TYPES == frozenset(
-        {"full_attention", "indexed_attention"}
-    )
+    assert set(_ATTENTION_LAYER_TYPES) == {"full_attention", "indexed_attention"}

@@ -256,9 +256,7 @@ class Qwen4ExpTextConfig(PretrainedConfig):
         self.output_gate_type = output_gate_type
         self.full_attention_interval = full_attention_interval
 
-        self.ple_layer_ids = (
-            [] if ple_layer_ids is None else sorted(set(ple_layer_ids))
-        )
+        self.ple_layer_ids = [] if ple_layer_ids is None else sorted(set(ple_layer_ids))
         self.ple_embed_dim = hidden_size if ple_embed_dim is None else ple_embed_dim
 
         # Qwen4-Exp keeps the GatedDeltaNet convolution, PLE convolution and
@@ -318,8 +316,7 @@ class Qwen4ExpTextConfig(PretrainedConfig):
             )
         if self.moe_intermediate_size <= 0 or self.shared_expert_intermediate_size <= 0:
             raise ValueError(
-                "moe_intermediate_size and shared_expert_intermediate_size "
-                "must be > 0."
+                "moe_intermediate_size and shared_expert_intermediate_size must be > 0."
             )
         qsa_fields = (
             "indexer_n_heads",
