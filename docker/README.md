@@ -324,10 +324,18 @@ git tag -a vX.Y.Z -m "Release vX.Y.Z"
 git push origin vX.Y.Z
 ```
 
-Pushing the tag triggers the [release workflow](#release-workflow). The
-workflow can also be started with `workflow_dispatch` for an existing tag (for
-example for a dry run or a draft); the annotated tag must already exist in the
-repository.
+Pushing the tag only creates the tag in the repository; it does not trigger any
+workflow. After pushing an annotated tag on merged `main`, start the
+[release workflow](#release-workflow) manually via `workflow_dispatch`, for
+example:
+
+```bash
+gh workflow run release.yml --ref main -f tag=vX.Y.Z
+```
+
+The same run is available in the GitHub Actions UI under **Release -> Run
+workflow** (choose the `tag`, and optionally set `dry_run=true` or
+`draft=true`). The annotated tag must already exist in the repository.
 
 ## Release workflow
 
@@ -337,17 +345,14 @@ pushes the release image, and creates the GitHub Release.
 
 Triggers:
 
-- `push` of a tag matching `v*` (the `validate` job then enforces the strict
-  `vMAJOR.MINOR.PATCH` / `vMAJOR.MINOR.PATCH-rc.N` pattern).
-- `workflow_dispatch` with inputs:
+- `workflow_dispatch` only (manual runs; tag pushes do not trigger the
+  workflow). Inputs:
 
 | Input | Type | Default | Meaning |
 |---|---|---|---|
 | `tag` | string, required | — | release tag to validate and publish (e.g. `v0.1.0` or `v0.1.0-rc.1`) |
 | `dry_run` | boolean | `false` | validate, build and smoke-test without pushing images or creating/editing a release |
 | `draft` | boolean | `false` | create or update the GitHub Release as a draft |
-
-`dry_run` and `draft` are ignored for tag pushes and treated as `false`.
 
 The workflow has five jobs:
 

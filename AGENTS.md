@@ -321,12 +321,17 @@ docker build -f docker/Dockerfile.pascal --target test -t vllm-pascal:5-sm61-tes
   created on commits already merged into `main` and validated on real `sm_61`:
   stable `vMAJOR.MINOR.PATCH` (e.g. `v0.1.0`) and pre-release
   `vMAJOR.MINOR.PATCH-rc.N` (e.g. `v0.1.0-rc.1` → `vllm.__version__`
-  `0.1.0rc1`). Never re-tag or force-push an existing stable tag; avoid
-  non-PEP-440 suffixes such as `-pascal.1`.
-- **Workflow:** `.github/workflows/release.yml` triggers on `v*` tag pushes and
-  `workflow_dispatch` (`tag`, `dry_run`, `draft`), with jobs `validate`,
-  `ensure-bases`, `ensure-extension`, `build-and-push-release` and
-  `create-release`. `dry_run=true` validates, builds locally, smoke-checks
+  `0.1.0rc1`). Pushing the tag does not trigger any workflow; after pushing it,
+  start the release workflow manually. Never re-tag or force-push an existing
+  stable tag; avoid non-PEP-440 suffixes such as `-pascal.1`.
+- **Workflow:** `.github/workflows/release.yml` is manual-only via
+  `workflow_dispatch` (`tag`, `dry_run`, `draft`); tag pushes do not trigger
+  it. Run it with
+  `gh workflow run release.yml --ref main -f tag=vX.Y.Z` (or in the Actions UI
+  under **Release -> Run workflow**), optionally with `-f dry_run=true` or
+  `-f draft=true`. Jobs: `validate`, `ensure-bases`, `ensure-extension`,
+  `build-and-push-release` and `create-release`. `dry_run=true` validates,
+  builds locally, smoke-checks
   `vllm.__version__` and prints notes without pushing/creating a release, so
   the hash-keyed base/extension cache images must already exist in GHCR;
   `draft=true` creates/updates a draft Release.
