@@ -17,6 +17,7 @@ import os
 import re
 import sys
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 
 DEFAULT_AI_ENDPOINT = "https://models.github.ai/inference/chat/completions"
@@ -103,6 +104,150 @@ def parse_commits(path_str: str) -> list[dict[str, str]]:
     return commits
 
 
+def parse_timestamp(value: str) -> datetime | None:
+    text = value.strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def read_json_list(path_str: str, label: str) -> list[dict[str, object]]:
+    if not path_str:
+        print(
+            f"::warning::No {label} file was provided; continuing without {label}.",
+            file=sys.stderr,
+        )
+        return []
+    path = Path(path_str)
+    if not path.is_file():
+        print(
+            f"::warning::{label} file {path_str!r} is missing; continuing without "
+            f"{label}.",
+            file=sys.stderr,
+        )
+        return []
+    raw = path.read_text(encoding="utf-8").strip()
+    if not raw:
+        print(
+            f"::warning::{label} file {path_str!r} is empty; continuing without "
+            f"{label}.",
+            file=sys.stderr,
+        )
+        return []
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        print(
+            f"::warning::{label} file {path_str!r} is not valid JSON ({exc}); "
+            f"continuing without {label}.",
+            file=sys.stderr,
+        )
+        return []
+    if not isinstance(data, list):
+        print(
+            f"::warning::{label} file {path_str!r} does not contain a JSON list; "
+            f"continuing without {label}.",
+            file=sys.stderr,
+        )
+        return []
+    return [record for record in data if isinstance(record, dict)]
+
+
+def filter_by_date(
+    records: list[dict[str, object]],
+    date_field: str,
+    previous_tag: str,
+    previous_tag_date: str,
+    label: str,
+) -> list[dict[str, object]]:
+    if not previous_tag:
+        return records
+    cutoff = parse_timestamp(previous_tag_date)
+    if cutoff is None:
+        print(
+            f"::warning::Previous tag date {previous_tag_date!r} is missing or "
+            f"invalid; including all {label}.",
+            file=sys.stderr,
+        )
+        return records
+
+    filtered: list[dict[str, object]] = []
+    for record in records:
+        raw_date = record.get(date_field)
+        record_date = parse_timestamp(raw_date) if isinstance(raw_date, str) else None
+        if record_date is None or record_date >= cutoff:
+            filtered.append(record)
+    return filtered
+
+
+def _record_url(
+    record: dict[str, object], repo: str, server_url: str, url_kind: str
+) -> str:
+    url = record.get("url")
+    if isinstance(url, str) and url:
+        return url
+    number = record.get("number", "")
+    return f"{server_url}/{repo}/{url_kind}/{number}"
+
+
+def render_record_list(
+    records: list[dict[str, object]],
+    *,
+    url_kind: str,
+    repo: str,
+    server_url: str,
+    date_field: str,
+    empty_message: str,
+) -> str:
+    if not records:
+        return empty_message
+    lines: list[str] = []
+    for record in records:
+        number = record.get("number", "?")
+        title = record.get("title")
+        title_text = str(title) if title is not None else "(no title)"
+        url = _record_url(record, repo, server_url, url_kind)
+        raw_date = record.get(date_field)
+        date_suffix = f" ({raw_date})" if isinstance(raw_date, str) and raw_date else ""
+        lines.append(f"- [#{number}]({url}) {title_text}{date_suffix}")
+    return "\n".join(lines)
+
+
+def collect_upstream_refs(
+    commits: list[dict[str, str]], merged_prs: list[dict[str, object]]
+) -> list[str]:
+    numbers: set[int] = set()
+    for commit in commits:
+        text = commit["subject"] + "\n" + commit["body"]
+        for number in _unique_numbers(UPSTREAM_REF_RE, text):
+            numbers.add(int(number))
+    for pull_request in merged_prs:
+        title = pull_request.get("title")
+        body = pull_request.get("body")
+        text = (str(title) if title is not None else "") + "\n"
+        text += str(body) if body is not None else ""
+        for number in _unique_numbers(UPSTREAM_REF_RE, text):
+            numbers.add(int(number))
+    return [str(number) for number in sorted(numbers)]
+
+
+def render_upstream_refs(refs: list[str]) -> str:
+    if not refs:
+        return (
+            "_No upstream `vllm-project/vllm#N` references found in commit "
+            "messages or merged pull requests._"
+        )
+    return "\n".join(f"- {_upstream_link(number)}" for number in refs)
+
+
 def _unique_numbers(pattern: re.Pattern[str], text: str) -> list[str]:
     numbers: list[str] = []
     for match in pattern.finditer(text):
@@ -166,6 +311,9 @@ def build_ai_context(
     version: str,
     previous_tag: str,
     generated_notes: str,
+    merged_prs_markdown: str,
+    closed_issues_markdown: str,
+    upstream_refs_markdown: str,
     commits_markdown: str,
 ) -> str:
     parts = [
@@ -175,6 +323,15 @@ def build_ai_context(
         "",
         "GitHub generated PR/issue release notes:",
         generated_notes or "(none)",
+        "",
+        "Merged pull requests:",
+        merged_prs_markdown or "(none)",
+        "",
+        "Closed issues:",
+        closed_issues_markdown or "(none)",
+        "",
+        "Upstream vllm-project/vllm backport references:",
+        upstream_refs_markdown or "(none)",
         "",
         "Commits since previous tag:",
         commits_markdown or "(none)",
@@ -341,9 +498,49 @@ def main(argv: list[str] | None = None) -> int:
 
     generated_notes = read_generated_notes(env("GENERATED_NOTES_FILE"))
     commits = parse_commits(env("COMMITS_FILE"))
+    previous_tag_date = env("PREVIOUS_TAG_DATE")
+    merged_prs = filter_by_date(
+        read_json_list(env("MERGED_PRS_FILE"), "merged pull requests"),
+        "mergedAt",
+        previous_tag,
+        previous_tag_date,
+        "merged pull requests",
+    )
+    closed_issues = filter_by_date(
+        read_json_list(env("CLOSED_ISSUES_FILE"), "closed issues"),
+        "closedAt",
+        previous_tag,
+        previous_tag_date,
+        "closed issues",
+    )
+    merged_prs_markdown = render_record_list(
+        merged_prs,
+        url_kind="pull",
+        repo=repo,
+        server_url=server_url,
+        date_field="mergedAt",
+        empty_message="_No merged pull requests found for this release range._",
+    )
+    closed_issues_markdown = render_record_list(
+        closed_issues,
+        url_kind="issues",
+        repo=repo,
+        server_url=server_url,
+        date_field="closedAt",
+        empty_message="_No closed issues found for this release range._",
+    )
+    upstream_refs = collect_upstream_refs(commits, merged_prs)
+    upstream_refs_markdown = render_upstream_refs(upstream_refs)
     commits_markdown = build_commit_list(commits, repo, server_url)
     ai_context = build_ai_context(
-        tag, version, previous_tag, generated_notes, commits_markdown
+        tag,
+        version,
+        previous_tag,
+        generated_notes,
+        merged_prs_markdown,
+        closed_issues_markdown,
+        upstream_refs_markdown,
+        commits_markdown,
     )
     summary = ai_summary_or_placeholder(ai_context)
 
@@ -366,6 +563,18 @@ def main(argv: list[str] | None = None) -> int:
         "### Generated release notes (merged PRs / closed issues)",
         "",
         structured_notes,
+        "",
+        "### Merged pull requests",
+        "",
+        merged_prs_markdown,
+        "",
+        "### Closed issues",
+        "",
+        closed_issues_markdown,
+        "",
+        "### Upstream backport references",
+        "",
+        upstream_refs_markdown,
         "",
         commit_heading,
         "",

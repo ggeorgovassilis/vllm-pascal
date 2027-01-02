@@ -203,6 +203,7 @@ jobs:
           BASE_TAG: ${{ needs.validate.outputs.base_tag }}
           COMMIT: ${{ needs.validate.outputs.sha }}
           IMAGE_REGISTRY: ghcr.io/ggeorgovassilis
+          DRY_RUN: ${{ needs.validate.outputs.dry_run }}
         run: |
           set -euo pipefail
           build_ref="ghcr.io/ggeorgovassilis/vllm-pascal-build-base:${BASE_TAG}"
@@ -220,6 +221,18 @@ jobs:
           if [ "$need_build" = false ] && [ "$need_runtime" = false ]; then
             echo "Base images already present in GHCR for base tag ${BASE_TAG}; skipping build."
             exit 0
+          fi
+
+          if [ "$DRY_RUN" = "true" ]; then
+            missing=()
+            if [ "$need_build" = true ]; then
+              missing+=("$build_ref")
+            fi
+            if [ "$need_runtime" = true ]; then
+              missing+=("$runtime_ref")
+            fi
+            echo "::error::Dry run requested, but required base image(s) are missing from GHCR: ${missing[*]}. Dry runs do not build or push cache images; publish them first (for example run this workflow for the release tag without dry_run, or run: python3 docker/scripts/base_images.py build --push), then re-run the dry run."
+            exit 1
           fi
 
           export BASE_TAG IMAGE_REGISTRY COMMIT
@@ -281,12 +294,18 @@ jobs:
       - name: Ensure precompiled extension image exists
         env:
           NATIVE_KEY: ${{ needs.validate.outputs.native_key }}
+          DRY_RUN: ${{ needs.validate.outputs.dry_run }}
         run: |
           set -euo pipefail
           extension_ref="ghcr.io/ggeorgovassilis/vllm-pascal-extension:${NATIVE_KEY}"
           if docker buildx imagetools inspect "$extension_ref" >/dev/null 2>&1; then
             echo "Precompiled extension image already present in GHCR: ${extension_ref}; skipping build."
             exit 0
+          fi
+
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "::error::Dry run requested, but the required precompiled extension image is missing from GHCR: ${extension_ref}. Dry runs do not build or push cache images; publish it first (for example run this workflow for the release tag without dry_run, or run: python3 docker/scripts/precompiled_wheel.py build --pull-bases && python3 docker/scripts/precompiled_wheel.py publish), then re-run the dry run."
+            exit 1
           fi
 
           echo "Building and publishing precompiled extension image: ${extension_ref}"
@@ -462,7 +481,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      issues: read
       models: read
+      pull-requests: read
     steps:
       - name: Checkout tagged release commit with full history and tags
         uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
@@ -470,6 +491,23 @@ jobs:
           ref: refs/tags/${{ needs.validate.outputs.tag }}
           fetch-depth: 0
           fetch-tags: true
+
+      - name: Collect closed issues and merged pull requests
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if ! gh issue list --repo "$REPO" --state closed --limit 500 \
+              --json number,title,url,closedAt > closed-issues.json; then
+            echo "::warning::Failed to list closed issues; continuing with an empty list."
+            : > closed-issues.json
+          fi
+          if ! gh pr list --repo "$REPO" --state merged --limit 500 \
+              --json number,title,body,url,mergedAt > merged-prs.json; then
+            echo "::warning::Failed to list merged pull requests; continuing with an empty list."
+            : > merged-prs.json
+          fi
 
       - name: Generate structured release notes via GitHub API
         env:
@@ -489,6 +527,18 @@ jobs:
             echo "::warning::GitHub release-notes generation failed; continuing without categorized generated notes."
             : > generated-notes.md
           fi
+
+      - name: Compute previous tag commit date
+        id: previous_tag
+        env:
+          PREVIOUS_TAG: ${{ needs.validate.outputs.previous_tag }}
+        run: |
+          set -euo pipefail
+          previous_tag_date=""
+          if [ -n "$PREVIOUS_TAG" ]; then
+            previous_tag_date="$(git log -1 --format=%cI "$PREVIOUS_TAG")"
+          fi
+          echo "previous_tag_date=$previous_tag_date" >> "$GITHUB_OUTPUT"
 
       - name: Collect commits since previous tag
         env:
@@ -520,6 +570,9 @@ jobs:
           REPO: ${{ github.repository }}
           SERVER_URL: ${{ github.server_url }}
           GENERATED_NOTES_FILE: generated-notes.md
+          CLOSED_ISSUES_FILE: closed-issues.json
+          MERGED_PRS_FILE: merged-prs.json
+          PREVIOUS_TAG_DATE: ${{ steps.previous_tag.outputs.previous_tag_date }}
           COMMITS_FILE: commits.psv
           AI_SUMMARY_ENDPOINT: ${{ vars.AI_SUMMARY_ENDPOINT || 'https://models.github.ai/inference/chat/completions' }}
           AI_SUMMARY_MODEL: ${{ vars.AI_SUMMARY_MODEL || 'openai/gpt-4o-mini' }}
