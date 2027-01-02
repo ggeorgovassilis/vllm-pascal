@@ -82,11 +82,37 @@ docker pull ghcr.io/ggeorgovassilis/vllm-pascal:v0.1.0
 docker pull ghcr.io/ggeorgovassilis/vllm-pascal@sha256:<digest>
 ```
 
-> **GHCR access:** a newly published GHCR package may be private until its
-> visibility is changed to public in the GitHub package settings. If
-> `docker pull ghcr.io/ggeorgovassilis/vllm-pascal:...` fails with an
-> authorisation error, authenticate with `docker login ghcr.io` (or make the
-> package public).
+### GHCR package visibility
+
+| Package | Visibility | Rationale |
+|---|---|---|
+| `ghcr.io/ggeorgovassilis/vllm-pascal` | Public | End-user application image; standard ecosystem practice under NVIDIA runtime redistributable terms with notices preserved. |
+| `ghcr.io/ggeorgovassilis/vllm-pascal-extension` | Public | Only our compiled Apache-2.0 wheel + manifest, no NVIDIA binaries; lets contributors reuse precompiled extensions. |
+| `ghcr.io/ggeorgovassilis/vllm-pascal-build-base` | Private | Derived from `nvidia/cuda` devel with full SDK/compiler, stricter redistribution terms; only Actions uses it via `GITHUB_TOKEN`. |
+| `ghcr.io/ggeorgovassilis/vllm-pascal-runtime-base` | Private | Standalone CUDA+PyTorch layer without vLLM; end users only pull the app image. |
+
+The release image and the extension artifact are public and pull anonymously.
+The two base packages are linked to this repository, and GitHub Actions
+accesses them with the workflow's `GITHUB_TOKEN` (the release jobs log in to
+`ghcr.io` before pulling). Manual or local builders that pull the private
+base images must authenticate first with `docker login ghcr.io`; alternatively
+build both bases locally from the public upstream `nvidia/cuda` images with
+`python3 docker/scripts/base_images.py build`, which needs no registry access
+for the bases.
+
+## Licensing and third-party notices
+
+vLLM-Pascal itself is Apache-2.0 (see [`LICENSE`](../LICENSE)). The published
+container image bundles NVIDIA CUDA base/runtime libraries (from the
+`nvidia/cuda` base images) and PyTorch `cu126` NVIDIA packages/wheels, which
+are subject to NVIDIA's container/CUDA EULA and their own package licenses.
+The NVIDIA copyright/EULA/license files and the wheel `.dist-info` license
+metadata are preserved (not stripped) in the image. The OCI label
+`org.opencontainers.image.licenses=Apache-2.0` describes vLLM-Pascal only, not
+the bundled third-party components. The release workflow's GPU-free smoke step
+checks that the NVIDIA CUDA Debian package copyright files, the PyTorch wheel
+`licenses/LICENSE`/`licenses/NOTICE` files and `METADATA` `License-File`
+entries, and the NVIDIA pip-wheel license files remain present in the image.
 
 ## Quick start
 
@@ -133,12 +159,18 @@ docker/scripts/build_pascal.sh --test                                   # bake t
 A plain `docker build`/bake does not build or pull the base images itself: by
 default the `FROM` refs are the `ghcr.io/ggeorgovassilis/...:<hash>` images. If
 they are present locally they are used without a pull; otherwise Docker pulls
-them. **Local/offline fallback** (no registry access): build them locally with
+them. The two base packages are private (see
+[GHCR package visibility](#ghcr-package-visibility)), so pulling them manually
+requires `docker login ghcr.io` first. **Local/offline fallback** (no registry
+access): build them locally from the public upstream `nvidia/cuda` images with
 `python3 docker/scripts/base_images.py build` (or
 `docker buildx bake -f docker/docker-bake.hcl bases`), which tags exactly the
 refs the application recipe expects. To use a mirror or different names,
-override `--build-arg BUILD_BASE_IMAGE=... --build-arg RUNTIME_BASE_IMAGE=...`
-(or `IMAGE_REGISTRY=...` for bake/`build_pascal.sh`).
+override `--build-arg RUNTIME_BASE_IMAGE=...` (and
+`--build-arg BUILD_BASE_IMAGE=...` for source-compile stages/targets only, or
+`IMAGE_REGISTRY=...` for bake/`build_pascal.sh`). Precompiled/Python-only
+builds (`runtime-precompiled`, `test-precompiled`) only need the runtime base
+and never reference `BUILD_BASE_IMAGE`.
 
 All `build`/`publish` helpers are run from the host; local workflow helpers
 push to an external registry only when a publish step is explicitly invoked.
@@ -196,8 +228,9 @@ Bake targets: `pascal-build-base`, `pascal-runtime-base`, groups `bases`
    equivalent bake target. Tags are immutable per input hash; no `latest` tag
    is produced. `--dry-run` prints the two bake push commands without
    contacting a registry.
-5. Consumers either pull the hash-tagged bases implicitly via `FROM` or build
-   them locally with step 1 for offline use.
+5. Consumers either pull the hash-tagged bases implicitly via `FROM` (manual
+   or local pulls require `docker login ghcr.io` because the base packages are
+   private) or build them locally with step 1 for offline use.
 
 ## Precompiled extension wheel
 
@@ -274,6 +307,18 @@ the source `pascal` target. `--precompiled` requires the artefact (use
 `--pull` to allow pulling from a registry); `--source` forces compilation.
 If no artefact is available, the source build remains fully supported
 (`csrc-build` compiles with ccache and cache mounts).
+
+`wheel-precompiled` inherits `RUNTIME_BASE_IMAGE` (not `BUILD_BASE_IMAGE`) and
+installs only the minimal Python build frontend needed to assemble the full
+wheel from the precompiled extension artifact (`setuptools>=77.0.3,<81.0.0`,
+`wheel`, `setuptools-scm>=8`, `grpcio-tools==1.78.0` with the repository's
+`protobuf` constraint) plus `git`, which setuptools-scm uses to include tracked
+package data (chat templates, the gRPC `.proto`, config JSON/README files) in
+the wheel. It generates the gRPC proto modules during the wheel build and needs
+no CUDA compiler or toolchain. Python-only/precompiled releases therefore do
+not pull the 33 GB `BUILD_BASE_IMAGE`; that base is only needed by the
+source-compile stages (`csrc-build`, `wheel` and the source `runtime`/`test`
+chain).
 
 **Publishing workflow:**
 
@@ -373,14 +418,22 @@ The workflow has five jobs:
    `python3 docker/scripts/precompiled_wheel.py build --pull-bases --max-jobs 2 --nvcc-threads 1`
    followed by `python3 docker/scripts/precompiled_wheel.py publish`.
 4. **`build-and-push-release`**: builds `Dockerfile.pascal` target
-   `runtime-precompiled` for `linux/amd64` with `SETUPTOOLS_SCM_PRETEND_VERSION`
-   set to the release version and `TORCH_CUDA_ARCH_LIST=6.1+PTX`. It runs a
-   GPU-free smoke check
-   (`docker run --rm <image> /opt/venv/bin/python -c 'import vllm; print(vllm.__version__)'`)
-   and fails unless `vllm.__version__` matches the version derived from the
-   tag. It then pushes the image with the [tag scheme](#tag-scheme), OCI
-   labels, BuildKit provenance (`mode=min`) and SBOM (`sbom: true`), and
-   records the immutable digest.
+   `runtime-precompiled` for `linux/amd64` from the pinned `RUNTIME_BASE_IMAGE`
+   and the precompiled extension (`PRECOMPILED_EXTENSION_IMAGE` /
+   `PRECOMPILED_WHEEL_KEY`) with `SETUPTOOLS_SCM_PRETEND_VERSION` set to the
+   release version and `TORCH_CUDA_ARCH_LIST=6.1+PTX`. It does not pass
+   `BUILD_BASE_IMAGE`, because `wheel-precompiled` inherits the runtime base and
+   installs only a minimal Python build frontend. It runs two GPU-free smoke
+   checks: the existing `vllm.__version__` check
+   (`docker run --rm <image> /opt/venv/bin/python -c 'import vllm; print(vllm.__version__)'`),
+   which fails unless `vllm.__version__` matches the version derived from the
+   tag, and a third-party notices check verifying the NVIDIA CUDA
+   copyright/license files, PyTorch wheel license metadata and NVIDIA pip-wheel
+   license files are present (see
+   [Licensing and third-party notices](#licensing-and-third-party-notices)). It
+   then pushes the image with the [tag scheme](#tag-scheme), OCI labels,
+   BuildKit provenance (`mode=min`) and SBOM (`sbom: true`), and records the
+   immutable digest.
 5. **`create-release`** (`ubuntu-24.04`): collects merged pull requests and
    closed issues, requests GitHub's generated notes (categorised by
    [`.github/release.yml`](../.github/release.yml)), collects commits since
@@ -415,15 +468,27 @@ sections:
   `TORCH_CUDA_ARCH_LIST=6.1+PTX` and the GitHub compare link.
 
 **Dry runs and drafts.** With `dry_run=true` the workflow validates, checks the
-cache images, builds the runtime image locally, runs the version smoke check
-and generates the release notes, then prints the planned tags and notes to the
-GitHub Actions step summary. It does not push images or create/edit the GitHub
-Release. Because a dry run never builds or pushes cache images, the
+cache images, builds the runtime image locally, runs the version and
+third-party notices smoke checks and generates the release notes, then prints
+the planned tags and notes to the GitHub Actions step summary. It does not
+push images or create/edit the GitHub Release. Because a dry run never builds
+or pushes cache images, the
 `ensure-bases` and `ensure-extension` jobs fail with a clear error if the
 required base/extension images are missing from GHCR; publish them first (run
 the workflow for the tag without `dry_run`, or pre-seed them as above), then
 re-run the dry run. With `draft=true` the workflow creates or updates the
 GitHub Release as a draft; image publishing is unaffected.
+
+### Pre-commit workflow
+
+[`.github/workflows/pre-commit.yml`](../.github/workflows/pre-commit.yml) is
+manual-only via `workflow_dispatch`; it has no automatic `pull_request` or
+`push` triggers. `release.yml` is likewise `workflow_dispatch` only. Run
+pre-commit manually before tagging or releasing, for example
+`gh workflow run pre-commit.yml --ref main` or locally
+`pre-commit run --all-files --hook-stage manual`. The pre-commit workflow is
+not wired as a gate inside `release.yml`, so existing release tag trees can
+still be built and released.
 
 **Permissions.** The workflow declares top-level `permissions: {}` and grants
 each job only what it needs: `contents: read` for validation, cache and build
@@ -490,8 +555,8 @@ summary is published alongside the deterministic changelog.
 
 | Argument | Default | Notes |
 |---|---|---|
-| `BUILD_BASE_IMAGE` | `ghcr.io/ggeorgovassilis/vllm-pascal-build-base:sha256-39ad81479a7374f5` | hash-tagged pinned build base |
-| `RUNTIME_BASE_IMAGE` | `ghcr.io/ggeorgovassilis/vllm-pascal-runtime-base:sha256-39ad81479a7374f5` | hash-tagged pinned runtime base |
+| `BUILD_BASE_IMAGE` | `ghcr.io/ggeorgovassilis/vllm-pascal-build-base:sha256-39ad81479a7374f5` | hash-tagged pinned build base; only used by the source-compile stages (`csrc-build`, `wheel`, source `runtime`/`test`); `runtime-precompiled`/`test-precompiled` never reference it |
+| `RUNTIME_BASE_IMAGE` | `ghcr.io/ggeorgovassilis/vllm-pascal-runtime-base:sha256-39ad81479a7374f5` | hash-tagged pinned runtime base; inherited by all runtime stages, including `runtime-precompiled`/`test-precompiled` |
 | `CUDA_VERSION` | `12.9.1` | CUDA toolkit/devel base for compiling `6.1+PTX` extensions; PyTorch wheels come from the cu126 index (`torch 2.10.0+cu126`), which has `sm_60`/`sm_61` kernels |
 | `PYTHON_VERSION` | `3.12` | |
 | `TORCH_VERSION` / `TORCHVISION_VERSION` / `TORCHAUDIO_VERSION` | `2.10.0` / `0.25.0` / `2.10.0` | Matches repo pins |
@@ -564,6 +629,14 @@ This is a runtime flag/documentation note only; no engine code is changed.
   caches.
 - The extension wheel from `csrc-build` is consumed by the `wheel` stage via
   `VLLM_USE_PRECOMPILED`, so a Python-only change does not recompile anything.
+- `wheel-precompiled` inherits `runtime-base` (not the build base) and installs
+  only the minimal Python build frontend (`setuptools`, `wheel`,
+  `setuptools-scm`, `grpcio-tools` plus the repository's `protobuf` constraint,
+  and `git` for setuptools-scm file discovery) to assemble the full wheel from
+  the precompiled extension artifact, including the generated gRPC proto
+  modules and tracked package data. Python-only/precompiled targets never pull
+  `BUILD_BASE_IMAGE`; it is only used by `csrc-build`, the source `wheel` stage
+  and the source `runtime`/`test` chain.
 - The final runtime image inherits `runtime-base` and adds only the vLLM wheel
   layer; it does not copy the build virtualenv.
 - Native builds are CPU-bound; tune `MAX_JOBS` / `NVCC_THREADS` to the host

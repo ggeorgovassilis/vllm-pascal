@@ -262,7 +262,7 @@ remaining in-repo documentation is:
 | Path | Covers |
 |---|---|
 | [README.md](README.md) | Overview; published GHCR release image quickstart and validated Qwen3.6-35B-A3B serving recipe, optional local build from source, Pascal notes |
-| [docker/README.md](docker/README.md) | Supported Pascal Docker build recipe and release management: published GHCR release images and tag scheme, release tagging procedure, release workflow (jobs, dry-run/draft, GitHub-hosted `ubuntu-24.04` runner, release-note labels/AI config), pinned base images, precompiled extension artifact, build/publish workflow, caching/parallelism timings, optional slim test target, smoke-run notes, #2 256K long-context QA note |
+| [docker/README.md](docker/README.md) | Supported Pascal Docker build recipe and release management: published GHCR release images and tag scheme, GHCR package visibility policy, licensing/third-party notices, release tagging procedure, release workflow (jobs, dry-run/draft, GitHub-hosted `ubuntu-24.04` runner, release-note labels/AI config), pinned base images, precompiled extension artifact, build/publish workflow, caching/parallelism timings, optional slim test target, smoke-run notes, #2 256K long-context QA note |
 | [docs/pascal-offload-feasibility.md](docs/pascal-offload-feasibility.md) | #18 spike report: measured frankenrig baseline (PCIe Gen1 ×4 ~0.8 GB/s/GPU, UVA on sm_61, SATA storage), offloader audit and backports, resident-vs-UVA-vs-prefetch benchmark matrix and failures, storage-streaming no-go, go/no-go envelopes for #13/#19, known gaps |
 | [docs/pascal-quantization-feasibility.md](docs/pascal-quantization-feasibility.md) | #15 report: capability gates and per-scheme floors, 8 upstream software-dequant/online-requant PRs (all inert on current sm_61 paths), Qwen4 FP8 / NemoChonk MXFP4 envelopes, prototype P1–P3, #15 implementation and real sm_61 validation (§2.6) |
 | [docs/pascal-fla-gdn-feasibility.md](docs/pascal-fla-gdn-feasibility.md) | #17 report: FLA/GDN 48 KiB compile audit and guards, `#36242`/`#78248`/`#74616` backports, Qwen3.6-35B-A3B checkpoint/format analysis, canonical baseline, validated `TRITON_ATTN` serving recipe, `CUDA_PAGED_ATTN` hybrid-decode root-cause diagnosis (root cause fixed in #16), open items |
@@ -298,8 +298,13 @@ docker build -f docker/Dockerfile.pascal --target test -t vllm-pascal:5-sm61-tes
 - Slow dependency layers live in pinned, hash-tagged base images built from
   `docker/Dockerfile.pascal-base` (`docker/scripts/base_images.py`); the
   application `Dockerfile.pascal` defaults `FROM` them (ghcr refs) and a local
-  build of the bases is the offline fallback. The final runtime image no
-  longer copies the multi-GB `/opt/venv` layer.
+  build of the bases is the offline fallback. The two base packages are private
+  (the release image and the extension artifact are public); local builders
+  pulling them need `docker login ghcr.io`. `wheel-precompiled` /
+  `runtime-precompiled` inherit `RUNTIME_BASE_IMAGE` only and install a minimal
+  Python build frontend, so Python-only releases never pull
+  `BUILD_BASE_IMAGE`; that base is only used by the source-compile stages. The
+  final runtime image no longer copies the multi-GB `/opt/venv` layer.
 - The precompiled native-extension artifact is keyed by native inputs
   (`csrc/`, `cmake/`, `CMakeLists.txt`, `setup.py`, `6.1+PTX`, base tag);
   `docker/scripts/precompiled_wheel.py build|verify|publish` manages it under
@@ -331,10 +336,14 @@ docker build -f docker/Dockerfile.pascal --target test -t vllm-pascal:5-sm61-tes
   under **Release -> Run workflow**), optionally with `-f dry_run=true` or
   `-f draft=true`. Jobs: `validate`, `ensure-bases`, `ensure-extension`,
   `build-and-push-release` and `create-release`. `dry_run=true` validates,
-  builds locally, smoke-checks
-  `vllm.__version__` and prints notes without pushing/creating a release, so
-  the hash-keyed base/extension cache images must already exist in GHCR;
-  `draft=true` creates/updates a draft Release.
+  builds locally, smoke-checks `vllm.__version__` and third-party notices, and
+  prints notes without pushing/creating a release, so the hash-keyed
+  base/extension cache images must already exist in GHCR; `draft=true`
+  creates/updates a draft Release. `build-and-push-release` does not pass
+  `BUILD_BASE_IMAGE`; `runtime-precompiled` inherits `RUNTIME_BASE_IMAGE` and
+  a minimal Python build frontend. The release image and extension packages
+  are public while the two base packages are private (GitHub Actions accesses
+  them with `GITHUB_TOKEN`).
 - **GHCR release image:** `ghcr.io/ggeorgovassilis/vllm-pascal` (target
   `runtime-precompiled`, `linux/amd64`, `6.1+PTX`, `torch==2.10.0+cu126`, CUDA
   12.9.1, OCI labels, BuildKit provenance/SBOM). Stable releases publish
@@ -369,23 +378,28 @@ docker build -f docker/Dockerfile.pascal --target test -t vllm-pascal:5-sm61-tes
 
 - **Active GitHub Actions workflows** (cleaned up in #29; all inherited
   upstream-only bots and macOS/CPU workflows were removed):
-    - `.github/workflows/pre-commit.yml`: runs automatically on every
-      `pull_request` and `push` to `main` (`pre-commit run --all-files
-      --hook-stage manual` on `ubuntu-latest` / Python 3.12: `ruff`
-      check/format, `typos`, `markdownlint`, `actionlint`, `shellcheck`,
-      `mypy-3.12`, SPDX headers, forbidden imports, config/Docker checks).
+    - `.github/workflows/pre-commit.yml`: manual-only via `workflow_dispatch`
+      (no automatic `pull_request` or `push` triggers). Run it manually before
+      tagging/releasing with `gh workflow run pre-commit.yml --ref main` (or
+      locally `pre-commit run --all-files --hook-stage manual`). It runs
+      `pre-commit run --all-files --hook-stage manual` on `ubuntu-latest` /
+      Python 3.12 (`ruff` check/format, `typos`, `markdownlint`, `actionlint`,
+      `shellcheck`, `mypy-3.12`, SPDX headers, forbidden imports, config/Docker
+      checks).
     - `.github/workflows/release.yml`: manual-only via `workflow_dispatch`
       (`tag`, `dry_run`, `draft`) on `ubuntu-24.04` (`validate` →
       `ensure-bases` → `ensure-extension` → `build-and-push-release` →
       `create-release`).
 - **Keep an eye on build failures:**
-    - Check recent workflow status (`gh run list --limit 10`) after pushing a
-      branch, opening/merging a PR, or triggering a release, and inspect any
-      failure immediately (`gh run view <run-id> --log-failed`).
+    - There is no automatic CI on branch pushes or PRs: `pre-commit.yml` and
+      `release.yml` run only when dispatched manually. Check recent workflow
+      runs (`gh run list --limit 10`) after triggering a manual pre-commit or
+      release run, and inspect any failure immediately
+      (`gh run view <run-id> --log-failed`).
     - Run the relevant local lint/format checks (`pre-commit`, `ruff`,
-      `markdownlint`, `actionlint`, `mypy-3.12`) before pushing so
-      `pre-commit.yml` stays green.
-    - Never ignore red CI checks or leave broken builds on `main`: fix
+      `markdownlint`, `actionlint`, `mypy-3.12`) before pushing so the manual
+      `pre-commit.yml` run stays green.
+    - Never ignore red workflow checks or leave broken builds on `main`: fix
       failures introduced by your changes, and flag any unrelated CI regression
       to the maintainer.
 
@@ -394,6 +408,7 @@ docker build -f docker/Dockerfile.pascal --target test -t vllm-pascal:5-sm61-tes
 ```bash
 pre-commit install
 pre-commit run -a
+pre-commit run --all-files --hook-stage manual
 pre-commit run --hook-stage manual markdownlint
 pre-commit run --hook-stage manual mypy-3.12
 ```

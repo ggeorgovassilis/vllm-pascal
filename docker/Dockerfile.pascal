@@ -17,10 +17,14 @@
 #   * Slow-changing dependencies (CUDA toolkit, toolchain, venv, torch,
 #     requirements) live in pinned base images defined by
 #     docker/Dockerfile.pascal-base and consumed via BUILD_BASE_IMAGE /
-#     RUNTIME_BASE_IMAGE. The final runtime image inherits the runtime base
-#     instead of copying a multi-GB /opt/venv layer, so creating it only adds
-#     the small vLLM wheel layer. Base images are hash-tagged and can be built
-#     locally or pulled from ghcr.io (see docker/README.md and
+#     RUNTIME_BASE_IMAGE. BUILD_BASE_IMAGE is only used by the source-compile
+#     stages (csrc-build, wheel and the source runtime/test chain);
+#     wheel-precompiled inherits RUNTIME_BASE_IMAGE and installs only a minimal
+#     Python build frontend, so Python-only/precompiled releases never pull the
+#     33 GB CUDA devel build base. The final runtime image inherits the runtime
+#     base instead of copying a multi-GB /opt/venv layer, so creating it only
+#     adds the small vLLM wheel layer. Base images are hash-tagged and can be
+#     built locally or pulled from ghcr.io (see docker/README.md and
 #     docker/scripts/base_images.py).
 #   * Native extensions are built in an isolated `csrc-build` stage that only
 #     sees the native/build-system inputs (CMakeLists.txt, cmake/, csrc/,
@@ -56,6 +60,9 @@
 # Run:
 #   docker run --gpus all --rm vllm-pascal:5-sm61 vllm --version
 
+# Source-compile stages (csrc-build, wheel and the source runtime/test chain)
+# only. The *-precompiled chain inherits RUNTIME_BASE_IMAGE and never references
+# BUILD_BASE_IMAGE, so Python-only releases do not pull the large build base.
 ARG BUILD_BASE_IMAGE=ghcr.io/ggeorgovassilis/vllm-pascal-build-base:sha256-39ad81479a7374f5
 ARG RUNTIME_BASE_IMAGE=ghcr.io/ggeorgovassilis/vllm-pascal-runtime-base:sha256-39ad81479a7374f5
 ARG PRECOMPILED_EXTENSION_IMAGE=ghcr.io/ggeorgovassilis/vllm-pascal-extension:unset
@@ -174,7 +181,11 @@ RUN --mount=type=cache,id=vllm-pascal-pip,target=/root/.cache/pip \
 # be pulled from ghcr.io with PRECOMPILED_EXTENSION_IMAGE=<repo>:<native-key>.
 FROM ${PRECOMPILED_EXTENSION_IMAGE} AS precompiled-extension
 
-FROM ${BUILD_BASE_IMAGE} AS wheel-precompiled
+# Inherits the pinned runtime base (Python 3.12 venv, torch, CUDA runtime) and
+# does NOT reference BUILD_BASE_IMAGE: this stage only assembles the full Python
+# wheel from the precompiled extension artifact, so no CUDA devel toolkit or
+# native compiler is needed.
+FROM ${RUNTIME_BASE_IMAGE} AS wheel-precompiled
 
 ARG TORCH_CUDA_ARCH_LIST
 ARG PRECOMPILED_WHEEL_KEY=""
@@ -191,18 +202,49 @@ ENV CC=/usr/bin/gcc-12 \
 
 WORKDIR /workspace/vllm-pascal
 
+# Install the minimal Python build frontend required by setup.py/pyproject.toml
+# (setuptools, wheel, setuptools-scm and grpcio-tools for gRPC proto
+# generation), matching the source `wheel` stage's build requirements so the
+# generated wheel includes the same gRPC proto modules and license/notice
+# metadata. grpcio-tools==1.78.0 requires protobuf<7 while runtime-base ships a
+# newer protobuf, so the repo's protobuf constraint is applied explicitly for
+# this build-stage install. `git` is also required: setuptools-scm's file finder
+# uses it to include tracked package data (chat-template .jinja files, the gRPC
+# .proto, config JSON/README files) in the wheel, matching the source `wheel`
+# stage built on the build base. Keep these before the COPY lines so they are
+# cached across local Python-only rebuilds.
+RUN apt-get update -y \
+    && apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN --mount=type=cache,id=vllm-pascal-pip,target=/root/.cache/pip \
+    python -m pip install --disable-pip-version-check \
+        "setuptools>=77.0.3,<81.0.0" \
+        wheel \
+        "setuptools-scm>=8" \
+        "grpcio-tools==1.78.0" \
+        "protobuf>=5.29.6,!=6.30.*,!=6.31.*,!=6.32.*,!=6.33.0.*,!=6.33.1.*,!=6.33.2.*,!=6.33.3.*,!=6.33.4.*"
+
 COPY --from=precompiled-extension /precompiled /precompiled-wheels
 COPY . .
 
 # Verify that the artifact was built for the same native inputs as this source
 # tree (manifest key must equal PRECOMPILED_WHEEL_KEY), then assemble the full
 # vLLM wheel using the precompiled extension (VLLM_USE_PRECOMPILED path).
+# runtime-base has no nvcc (the CUDA runtime base ships only runtime libraries),
+# while setup.py's get_vllm_version() calls get_nvcc_cuda_version() unless the
+# version is overridden. Derive the version once via setuptools-scm (honouring
+# SETUPTOOLS_SCM_PRETEND_VERSION when set) and pass it as VLLM_VERSION_OVERRIDE
+# so the version matches the source `wheel` stage without needing a CUDA
+# compiler.
 RUN --mount=type=cache,id=vllm-pascal-pip,target=/root/.cache/pip \
     test -n "${PRECOMPILED_WHEEL_KEY}" || { echo "error: PRECOMPILED_WHEEL_KEY build-arg is required for runtime-precompiled/test-precompiled; use docker/scripts/build_pascal.sh or pass --build-arg PRECOMPILED_WHEEL_KEY=<native-key>"; exit 1; } \
     && test -f /precompiled-wheels/manifest.json \
     && python -c 'import json,sys; m=json.load(open("/precompiled-wheels/manifest.json")); k=m["key"]; e=sys.argv[1]; print("precompiled artifact key:", k, "expected:", e); sys.exit(0 if k==e else 1)' "${PRECOMPILED_WHEEL_KEY}" \
     && test "$(ls /precompiled-wheels/*.whl | wc -l)" -eq 1 \
-    && VLLM_PRECOMPILED_WHEEL_LOCATION="$(ls /precompiled-wheels/*.whl | head -n 1)" \
+    && version="${SETUPTOOLS_SCM_PRETEND_VERSION:-$(python -c 'from setuptools_scm import get_version; print(get_version())')}" \
+    && VLLM_VERSION_OVERRIDE="${version}" \
+       VLLM_PRECOMPILED_WHEEL_LOCATION="$(ls /precompiled-wheels/*.whl | head -n 1)" \
         python -m pip wheel -v --no-deps --no-build-isolation --wheel-dir /tmp/vllm-dist . \
     && rm -rf build .deps vllm.egg-info \
     && ls -lh /tmp/vllm-dist
