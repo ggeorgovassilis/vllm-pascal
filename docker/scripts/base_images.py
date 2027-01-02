@@ -21,7 +21,7 @@ Usage (from repository root, or anywhere; paths are resolved from the repo):
   python3 docker/scripts/base_images.py tag
   python3 docker/scripts/base_images.py refs
   python3 docker/scripts/base_images.py check
-  python3 docker/scripts/base_images.py update     # rewrite defaults after pin/req changes
+  python3 docker/scripts/base_images.py update     # rewrite defaults after pin/req
   python3 docker/scripts/base_images.py build      # build/tag both bases locally
   python3 docker/scripts/base_images.py build --push   # build + push to registry
 
@@ -196,13 +196,13 @@ def run(cmd: list[str], env: dict[str, str] | None = None) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--registry", default=DEFAULT_REGISTRY)
-    parser.add_argument(
-        "command", choices=["tag", "refs", "check", "update", "build"]
-    )
+    parser.add_argument("command", choices=["tag", "refs", "check", "update", "build"])
     parser.add_argument(
         "--push",
         action="store_true",
-        help="build: push both base images to the registry (not run locally by default)",
+        help=(
+            "build: push both base images to the registry (not run locally by default)"
+        ),
     )
     parser.add_argument(
         "--no-cache",
@@ -239,7 +239,10 @@ def main() -> int:
     if args.command == "update":
         changed = update_defaults(tag, args.registry)
         print(f"Base image tag: {tag}")
-        print("Updated: " + (", ".join(changed) if changed else "nothing (already in sync)"))
+        print(
+            "Updated: "
+            + (", ".join(changed) if changed else "nothing (already in sync)")
+        )
         return 0
 
     # build

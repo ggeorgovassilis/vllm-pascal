@@ -58,9 +58,9 @@ logger = init_logger(__name__)
 
 
 def should_torch_compile_qwen3(vllm_config: VllmConfig) -> bool:
-    if current_platform.is_cuda() and not current_platform.has_device_capability(70):
-        return False
-    return True
+    return not (
+        current_platform.is_cuda() and not current_platform.has_device_capability(70)
+    )
 
 
 class Qwen3Attention(nn.Module):

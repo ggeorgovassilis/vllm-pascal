@@ -31,7 +31,7 @@ from pathlib import Path
 import pytest
 import torch
 
-MODEL_DIR = os.environ.get("VLLM_TEST_PASCAL_HYBRID_GDN_MODEL")
+MODEL_DIR = os.environ.get("VLLM_TEST_PASCAL_HYBRID_GDN_MODEL", "")
 BACKENDS = ("CUDA_PAGED_ATTN", "TRITON_ATTN")
 MAX_TOKENS = 5
 FIRST_TOKEN_LOGPROB_TOL = 0.01
@@ -62,11 +62,7 @@ def _is_real_sm61_gpu() -> bool:
 
 
 def _e2e_available() -> bool:
-    return (
-        _is_real_sm61_gpu()
-        and bool(MODEL_DIR)
-        and os.path.isdir(MODEL_DIR or "")
-    )
+    return _is_real_sm61_gpu() and bool(MODEL_DIR) and os.path.isdir(MODEL_DIR or "")
 
 
 requires_hybrid_gdn_e2e = pytest.mark.skipif(
@@ -79,9 +75,7 @@ requires_hybrid_gdn_e2e = pytest.mark.skipif(
 
 
 def _top1(logprob_dict) -> tuple[int, float]:
-    token_id, logprob = max(
-        logprob_dict.items(), key=lambda item: item[1].logprob
-    )
+    token_id, logprob = max(logprob_dict.items(), key=lambda item: item[1].logprob)
     return int(token_id), float(logprob.logprob)
 
 
@@ -120,9 +114,7 @@ def _collect_backend_results(model_dir: str, backend: str) -> list[dict]:
                     chat_template_kwargs={"enable_thinking": False},
                 )
             else:
-                request_outputs = llm.generate(
-                    [text], sampling_params, use_tqdm=False
-                )
+                request_outputs = llm.generate([text], sampling_params, use_tqdm=False)
             output = request_outputs[0].outputs[0]
             assert output.logprobs is not None, f"{tag}: missing logprobs"
             token_ids = [int(token_id) for token_id in output.token_ids]

@@ -31,7 +31,8 @@ Usage (from anywhere; paths are resolved from the repo):
   python3 docker/scripts/precompiled_wheel.py build [--registry REG] [--no-cache]
       [--max-jobs N] [--nvcc-threads N]
   python3 docker/scripts/precompiled_wheel.py verify
-  python3 docker/scripts/precompiled_wheel.py publish [--registry REG]  # pushes; not run locally
+  python3 docker/scripts/precompiled_wheel.py publish [--registry REG]
+      # pushes; not run locally
 
 ``build --max-jobs`` / ``--nvcc-threads`` forward ``MAX_JOBS`` /
 ``NVCC_THREADS`` build args to the ``precompiled-wheel-export`` target. When
@@ -49,7 +50,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -381,7 +381,10 @@ def main() -> int:
     parser.add_argument(
         "--deps-cache-id",
         default=None,
-        help="build: BuildKit FetchContent deps mount id to reuse (default: Dockerfile default)",
+        help=(
+            "build: BuildKit FetchContent deps mount id to reuse "
+            "(default: Dockerfile default)"
+        ),
     )
     parser.add_argument(
         "--pull-bases",
@@ -393,7 +396,10 @@ def main() -> int:
         "--max-jobs",
         type=int,
         default=None,
-        help="build: forward MAX_JOBS=<n> to the extension build (default: Dockerfile default)",
+        help=(
+            "build: forward MAX_JOBS=<n> to the extension build "
+            "(default: Dockerfile default)"
+        ),
     )
     parser.add_argument(
         "--nvcc-threads",

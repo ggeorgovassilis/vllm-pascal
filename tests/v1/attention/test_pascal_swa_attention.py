@@ -164,17 +164,13 @@ def _make_batch(
     full_keys: list[torch.Tensor] = []
     full_values: list[torch.Tensor] = []
     token_offset = 0
-    for i, (q_len, prefix_len, s_len) in enumerate(
-        zip(q_lens, prefix_lens, s_lens)
-    ):
+    for i, (q_len, prefix_len, s_len) in enumerate(zip(q_lens, prefix_lens, s_lens)):
         k_full = torch.empty(s_len, num_kv_heads, head_size, dtype=dtype)
         v_full = torch.empty_like(k_full)
         for pos in range(prefix_len):
             blk = int(block_table[i, pos // block_size])
             off = pos % block_size
-            k_full[pos] = key_cache[blk, :, :, off, :].reshape(
-                num_kv_heads, head_size
-            )
+            k_full[pos] = key_cache[blk, :, :, off, :].reshape(num_kv_heads, head_size)
             v_full[pos] = value_cache[blk, :, :, off]
         k_full[prefix_len:] = key[token_offset : token_offset + q_len]
         v_full[prefix_len:] = value[token_offset : token_offset + q_len]
@@ -206,8 +202,7 @@ def _make_batch(
         num_actual_tokens=total_q,
         max_query_len=max(q_lens),
         query_start_loc=torch.tensor(
-            [0]
-            + torch.tensor(q_lens, dtype=torch.int64).cumsum(0).tolist(),
+            [0] + torch.tensor(q_lens, dtype=torch.int64).cumsum(0).tolist(),
             dtype=torch.int32,
         ),
         max_seq_len=max_s,
@@ -272,16 +267,14 @@ def _reference(
             allowed = q_pos[:, None] >= k_pos[None, :]
         if window is not None:
             if bidi:
-                allowed &= (
-                    torch.abs(q_pos[:, None] - k_pos[None, :]) < window
-                )
+                allowed &= torch.abs(q_pos[:, None] - k_pos[None, :]) < window
             else:
                 allowed &= (q_pos[:, None] - k_pos[None, :]) < window
         scores = scores.masked_fill(~allowed.unsqueeze(0), float("-inf"))
         weights = torch.softmax(scores, dim=-1)
-        out[token_offset : token_offset + q_len] = torch.matmul(
-            weights, vh
-        ).transpose(0, 1)
+        out[token_offset : token_offset + q_len] = torch.matmul(weights, vh).transpose(
+            0, 1
+        )
         token_offset += q_len
     return out
 
@@ -384,9 +377,7 @@ requires_sm61 = pytest.mark.skipif(
 )
 def test_paged_sliding_window_size(pascal_platform, sliding_window, expected):
     """Kernels mask with ``q - k < SLIDING_WINDOW``; pass the window size."""
-    impl = _make_impl(
-        4, 1, 128, sliding_window=sliding_window, dtype=torch.float16
-    )
+    impl = _make_impl(4, 1, 128, sliding_window=sliding_window, dtype=torch.float16)
     assert impl._paged_sliding_window() == expected
 
 
@@ -546,9 +537,7 @@ def test_swa_decode_matches_reference_through_bounded_fallback(
     # GQA ratio 128 makes the 2D kernel exceed the 48 KiB sm_61 limit, so
     # decode lands on the bounded torch fallback.
     head_size = 128
-    impl = _make_impl(
-        128, 1, head_size, sliding_window=window, dtype=torch.float16
-    )
+    impl = _make_impl(128, 1, head_size, sliding_window=window, dtype=torch.float16)
     decode_kernel = SpyKernel()
     monkeypatch.setattr(chunked, "kernel_paged_attention_2d", decode_kernel)
     fallback_kwargs = []
@@ -558,9 +547,7 @@ def test_swa_decode_matches_reference_through_bounded_fallback(
         fallback_kwargs.append(kwargs)
         return real_fallback(*args, **kwargs)
 
-    monkeypatch.setattr(
-        chunked, "_run_torch_paged_decode_fallback", tracking_fallback
-    )
+    monkeypatch.setattr(chunked, "_run_torch_paged_decode_fallback", tracking_fallback)
 
     batch = _make_batch([(1, 19)], 128, 1, head_size, torch.float16, seed=3)
     out = _run_forward(impl, batch)
@@ -569,14 +556,10 @@ def test_swa_decode_matches_reference_through_bounded_fallback(
     assert len(fallback_kwargs) == 1
     assert fallback_kwargs[0]["sliding_window"] == window
     expected = _reference(batch, scale=impl.scale, window=window)
-    torch.testing.assert_close(
-        out.to(torch.float32), expected, atol=2e-2, rtol=0
-    )
+    torch.testing.assert_close(out.to(torch.float32), expected, atol=2e-2, rtol=0)
 
 
-def test_swa_mixed_prefill_and_decode_matches_reference(
-    monkeypatch, pascal_platform
-):
+def test_swa_mixed_prefill_and_decode_matches_reference(monkeypatch, pascal_platform):
     window = 8
     head_size = 512  # forces the bounded torch fallbacks on both sides
     impl = _make_impl(2, 1, head_size, sliding_window=window)
@@ -596,13 +579,9 @@ def test_swa_mixed_prefill_and_decode_matches_reference(
     monkeypatch.setattr(
         prefix_prefill, "_run_torch_sdpa_prefix_prefill", tracking_prefill
     )
-    monkeypatch.setattr(
-        chunked, "_run_torch_paged_decode_fallback", tracking_decode
-    )
+    monkeypatch.setattr(chunked, "_run_torch_paged_decode_fallback", tracking_decode)
 
-    batch = _make_batch(
-        [(12, 0), (1, 19)], 2, 1, head_size, torch.float32, seed=4
-    )
+    batch = _make_batch([(12, 0), (1, 19)], 2, 1, head_size, torch.float32, seed=4)
     out = _run_forward(impl, batch)
 
     assert len(prefill_calls) == 1
@@ -654,9 +633,7 @@ def test_non_swa_decode_fast_path_unchanged(monkeypatch, pascal_platform):
     assert not chunked_calls
 
 
-def test_forward_passes_correct_window_to_paged_backend(
-    monkeypatch, pascal_platform
-):
+def test_forward_passes_correct_window_to_paged_backend(monkeypatch, pascal_platform):
     chunked_calls = []
     monkeypatch.setattr(
         cuda_paged_attn,
@@ -792,12 +769,8 @@ def test_swa_real_sm61_triton_kernels_match_reference(name, cases):
         sliding_window=window,
         dtype=dtype,
     )
-    batch = _make_batch(
-        cases, num_heads, num_kv_heads, head_size, dtype, seed=12
-    )
+    batch = _make_batch(cases, num_heads, num_kv_heads, head_size, dtype, seed=12)
     expected = _reference(batch, scale=impl.scale, window=window)
     cuda_batch = _to_cuda(batch)
     out = _run_forward(impl, cuda_batch, layer=_fake_layer("cuda"))
-    torch.testing.assert_close(
-        out.to(torch.float32).cpu(), expected, atol=2e-2, rtol=0
-    )
+    torch.testing.assert_close(out.to(torch.float32).cpu(), expected, atol=2e-2, rtol=0)

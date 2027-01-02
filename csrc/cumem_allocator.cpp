@@ -125,13 +125,13 @@ void create_and_map(unsigned long long device, ssize_t size, CUdeviceptr d_mem,
   }
 
   int fab_flag = 0;
-#ifdef CU_DEVICE_ATTRIBUTE_HANDLE_TYPE_FABRIC_SUPPORTED
+  #ifdef CU_DEVICE_ATTRIBUTE_HANDLE_TYPE_FABRIC_SUPPORTED
   CUDA_CHECK(cuDeviceGetAttribute(
       &fab_flag, CU_DEVICE_ATTRIBUTE_HANDLE_TYPE_FABRIC_SUPPORTED, device));
   if (fab_flag) {  // support fabric handle if possible
     prop.requestedHandleTypes = CU_MEM_HANDLE_TYPE_FABRIC;
   }
-#endif
+  #endif
 #endif
 
 #ifndef USE_ROCM

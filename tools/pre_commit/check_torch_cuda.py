@@ -12,7 +12,14 @@ _TORCH_CUDA_PATTERNS = [
     r"\btorch\.cuda\.synchronize\b",
 ]
 
-ALLOWED_FILES = {"vllm/platforms/", "vllm/device_allocator/"}
+ALLOWED_FILES = {
+    "vllm/platforms/",
+    "vllm/device_allocator/",
+    # Pascal/torch compatibility shim: aliases torch.accelerator to the
+    # CUDA cache/synchronize primitives for torch versions that lack
+    # torch.accelerator.
+    "vllm/__init__.py",
+}
 
 
 def scan_file(path: str) -> int:

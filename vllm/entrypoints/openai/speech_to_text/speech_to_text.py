@@ -306,13 +306,10 @@ class OpenAISpeechToText(OpenAIServing):
         request_id: str,
     ) -> tuple[list[ProcessorInputs], float]:
         # Validate request
-        language = self.model_cls.validate_language(request.language)
+        self.model_cls.validate_language(request.language)
         # Skip to_language validation to avoid extra logging for Whisper.
-        to_language = (
+        if request.to_language:
             self.model_cls.validate_language(request.to_language)
-            if request.to_language
-            else None
-        )
 
         if len(audio_data) / 1024**2 > self.max_audio_filesize_mb:
             raise VLLMValidationError(
@@ -415,7 +412,7 @@ class OpenAISpeechToText(OpenAIServing):
         return await self._prepare_speech_to_text_from_array(
             request=request,
             audio=audio,
-            sample_rate=self.asr_config.sample_rate,
+            sample_rate=int(self.asr_config.sample_rate),
             request_id=request_id,
         )
 

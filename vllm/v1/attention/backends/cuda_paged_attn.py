@@ -355,7 +355,9 @@ class CudaPagedAttentionImpl(AttentionImpl):
         if self.sliding_window[0] != -1 or self.sinks is not None:
             return False
 
-        query_lens = attn_metadata.query_start_loc[1:] - attn_metadata.query_start_loc[:-1]
+        query_lens = (
+            attn_metadata.query_start_loc[1:] - attn_metadata.query_start_loc[:-1]
+        )
         if attn_metadata.max_query_len <= 1:
             num_decodes = attn_metadata.seq_lens.shape[0]
         elif query_lens[0].item() > 1:
@@ -506,7 +508,9 @@ class CudaPagedAttentionImpl(AttentionImpl):
         value = value[:num_actual_tokens] if value is not None else None
         output = output[:num_actual_tokens]
 
-        query_lens = attn_metadata.query_start_loc[1:] - attn_metadata.query_start_loc[:-1]
+        query_lens = (
+            attn_metadata.query_start_loc[1:] - attn_metadata.query_start_loc[:-1]
+        )
         has_prefill = bool(torch.any(query_lens > 1).item())
         has_extend = has_prefill and bool(
             torch.any(attn_metadata.seq_lens != query_lens).item()

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Summarize pascal_offload_bench logs + bench result JSONs into a markdown table.
 
 Usage: summarize.py BENCH_DIR [TAG ...]
@@ -103,7 +105,9 @@ def parse_server_log(path):
             m = re.search(r"prefetch_step=(\d+)", line)
             if m:
                 out["prefetch_step"] = m.group(1)
-            m = re.search(r"Model loading took ([\d.]+) GiB memory and ([\d.]+) seconds", line)
+            m = re.search(
+                r"Model loading took ([\d.]+) GiB memory and ([\d.]+) seconds", line
+            )
             if m:
                 out["model_load_gib"] = m.group(1)
                 out["model_load_s"] = m.group(2)
@@ -113,7 +117,9 @@ def parse_server_log(path):
             m = re.search(r"GPU KV cache size: ([\d,]+) tokens", line)
             if m:
                 out["kv_tokens"] = m.group(1)
-            m = re.search(r"Maximum concurrency for [\d,]+ tokens per request: ([\d.]+)x", line)
+            m = re.search(
+                r"Maximum concurrency for [\d,]+ tokens per request: ([\d.]+)x", line
+            )
             if m:
                 out["kv_max_conc"] = m.group(1)
             m = re.search(r"Using (\S+) attention backend", line)
@@ -206,7 +212,13 @@ def describe_flags(info):
                 offload_params.append(args[i])
                 i += 1
             continue
-        i += 2 if a.startswith("--") and i + 1 < len(args) and not args[i + 1].startswith("--") else 1
+        i += (
+            2
+            if a.startswith("--")
+            and i + 1 < len(args)
+            and not args[i + 1].startswith("--")
+            else 1
+        )
     if backend is None:
         parts.append("resident")
     elif backend == "uva":
@@ -246,15 +258,27 @@ def main():
     if not os.path.isdir(logdir):
         print(f"no logs directory at {logdir}", file=sys.stderr)
         sys.exit(1)
-    tags = sorted(
-        f[:-4] for f in os.listdir(logdir) if f.endswith(".cmd")
-    )
+    tags = sorted(f[:-4] for f in os.listdir(logdir) if f.endswith(".cmd"))
     tags = [t for t in tags if not only or t in only]
 
     cols = [
-        "tag", "model", "TP", "backend/flags", "util", "startup", "offload/saved",
-        "loadGiB", "KVGiB", "toks/s", "req/s", "TTFTms", "TPOTms", "E2Ems",
-        "conc", "out/prompts", "notes",
+        "tag",
+        "model",
+        "TP",
+        "backend/flags",
+        "util",
+        "startup",
+        "offload/saved",
+        "loadGiB",
+        "KVGiB",
+        "toks/s",
+        "req/s",
+        "TTFTms",
+        "TPOTms",
+        "E2Ems",
+        "conc",
+        "out/prompts",
+        "notes",
     ]
     print("| " + " | ".join(cols) + " |")
     print("|" + "|".join("---" for _ in cols) + "|")
@@ -272,7 +296,10 @@ def main():
         if "offloaded_gib" in srv:
             offload = f"UVA {srv['offloaded_gib']} GiB"
         elif "saved_gb" in srv:
-            offload = f"{srv['prefetch_modules']} mod, {srv['saved_gb']} GB, pool {srv['pool_gb']} GB"
+            offload = (
+                f"{srv['prefetch_modules']} mod, {srv['saved_gb']} GB, "
+                f"pool {srv['pool_gb']} GB"
+            )
         bench = info["bench"]
         notes = []
         if srv.get("offloader"):
@@ -312,7 +339,11 @@ def main():
             "; ".join(notes),
         ]
         print("| " + " | ".join(row) + " |")
-        if health != "1" or srv.get("errors") or (st.get("client_rc") not in (None, "0")):
+        if (
+            health != "1"
+            or srv.get("errors")
+            or (st.get("client_rc") not in (None, "0"))
+        ):
             err_sections.append((tag, srv.get("errors", []), st))
 
     if err_sections:
