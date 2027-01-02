@@ -8,6 +8,9 @@ from typing import Any, ClassVar, TypeVar
 import torch
 
 from vllm.config import VllmConfig
+from vllm.model_executor.layers.mamba.abstract import (
+    get_kv_cache_checkpoint_alignment,
+)
 from vllm.utils.math_utils import cdiv
 from vllm.v1.attention.backend import (
     AttentionCGSupport,
@@ -81,6 +84,8 @@ class BaseMambaAttentionMetadataBuilder(AttentionMetadataBuilder[M], abc.ABC):
 
     # Will be disabled if speculative decoding is used
     supports_update_block_table: bool = True
+    # Whether prefills need causal-conv1d Triton metadata (prefill nums_dict).
+    needs_causal_conv1d_metadata: bool = True
 
     def __init__(
         self,
@@ -90,6 +95,7 @@ class BaseMambaAttentionMetadataBuilder(AttentionMetadataBuilder[M], abc.ABC):
         device: torch.device,
     ):
         super().__init__(kv_cache_spec, layer_names, vllm_config, device)
+        self.checkpoint_alignment = get_kv_cache_checkpoint_alignment(vllm_config)
 
         # Enable speculative decoding support
         self.speculative_config = vllm_config.speculative_config
@@ -415,18 +421,18 @@ class BaseMambaAttentionMetadataBuilder(AttentionMetadataBuilder[M], abc.ABC):
             state_indices_tensor_p = state_indices_tensor_p[:, 0]
 
         if num_decodes > 0 and self.use_spec_decode:
-            assert num_accepted_tokens is not None
             query_start_loc_d = common_attn_metadata.query_start_loc[: num_decodes + 1]
-            num_accepted_tokens = num_accepted_tokens[:num_decodes]
+            if num_accepted_tokens is None:
+                # Plain decode rows can occur before speculative decoding has
+                # produced acceptance counts; treat each token as accepted.
+                num_accepted_tokens = torch.diff(query_start_loc_d)
+            else:
+                num_accepted_tokens = num_accepted_tokens[:num_decodes]
 
         if num_prefills > 0:
             if num_computed_tokens is None:
                 num_computed_tokens = common_attn_metadata.compute_num_computed_tokens()
 
-            query_start_loc_p_cpu = (
-                common_attn_metadata.query_start_loc_cpu[-num_prefills - 1 :]
-                - num_decode_tokens
-            )
             query_start_loc_p = (
                 common_attn_metadata.query_start_loc[-num_prefills - 1 :]
                 - num_decode_tokens
@@ -435,12 +441,17 @@ class BaseMambaAttentionMetadataBuilder(AttentionMetadataBuilder[M], abc.ABC):
                 num_computed_tokens[num_reqs - num_prefills : num_reqs] > 0
             )
 
-            nums_dict, batch_ptr, token_chunk_offset_ptr = (
-                compute_causal_conv1d_metadata(
-                    query_start_loc_p_cpu,
-                    device=common_attn_metadata.query_start_loc.device,
+            if self.needs_causal_conv1d_metadata:
+                query_start_loc_p_cpu = (
+                    common_attn_metadata.query_start_loc_cpu[-num_prefills - 1 :]
+                    - num_decode_tokens
                 )
-            )
+                nums_dict, batch_ptr, token_chunk_offset_ptr = (
+                    compute_causal_conv1d_metadata(
+                        query_start_loc_p_cpu,
+                        device=common_attn_metadata.query_start_loc.device,
+                    )
+                )
 
             if self.vllm_config.cache_config.mamba_cache_mode == "all":
                 assert num_computed_tokens is not None
@@ -501,9 +512,8 @@ class BaseMambaAttentionMetadataBuilder(AttentionMetadataBuilder[M], abc.ABC):
             state_indices_tensor_d = self.state_indices_tensor_d[:padded_bs]
             state_indices_tensor_d[metadata.num_decodes :] = PAD_SLOT_ID
 
-            if self.use_spec_decode:
+            if self.use_spec_decode and num_accepted_tokens is not None:
                 assert query_start_loc_d is not None
-                assert num_accepted_tokens is not None
                 query_start_loc_d = query_start_loc_d[: padded_bs + 1]
                 self.decode_num_accepted_tokens[: metadata.num_decodes].copy_(
                     num_accepted_tokens, non_blocking=True

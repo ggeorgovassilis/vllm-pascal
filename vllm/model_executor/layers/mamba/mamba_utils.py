@@ -156,9 +156,12 @@ class MambaStateShapeCalculator:
         tp_world_size: int,
         intermediate_size: int,
         conv_kernel: int,
+        num_spec: int = 0,
     ) -> tuple[tuple[int, int]]:
         conv_dim = divide(intermediate_size, tp_world_size)
-        conv_state_shape = (conv_kernel - 1, conv_dim)
+        # SD layout: (state_len, dim), with the task-local speculative slots
+        # appended along the state-length dimension.
+        conv_state_shape = (conv_kernel - 1 + num_spec, conv_dim)
         return (conv_state_shape,)
 
     @classmethod
@@ -264,7 +267,10 @@ MambaStateCopyFuncs: TypeAlias = tuple[MambaStateCopyFunc, ...]
 """The state copy functions for all states of a single mamba layer, in order."""
 
 MambaStateCopyFuncsByType: TypeAlias = dict[str, MambaStateCopyFuncs]
-"""State copy functions keyed by mamba type (e.g. ``"gdn_attention"``)."""
+"""State copy functions keyed by legacy string mamba type (e.g.
+``"gdn_attention"`` or ``"short_conv"``). `MambaBase` normalizes
+`MambaAttentionBackendEnum` mamba types to these keys when creating a
+`MambaSpec`, keeping the worker/model hooks string-based."""
 
 
 def get_conv_copy_spec(

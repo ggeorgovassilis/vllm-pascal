@@ -126,7 +126,7 @@ def _cached_get_attn_backend(
 
 
 def get_mamba_attn_backend(
-    mamba_type: str,
+    mamba_type: MambaAttentionBackendEnum | str,
 ) -> type[AttentionBackend]:
     """Select which mamba attention backend to use and lazily import it."""
     return _cached_get_mamba_attn_backend(mamba_type)
@@ -134,8 +134,11 @@ def get_mamba_attn_backend(
 
 @cache
 def _cached_get_mamba_attn_backend(
-    mamba_type: str,
+    mamba_type: MambaAttentionBackendEnum | str,
 ) -> type[AttentionBackend]:
+    # Layers may return either an enum member or a legacy string mamba type.
+    if isinstance(mamba_type, MambaAttentionBackendEnum):
+        return mamba_type.get_class()
     assert mamba_type and isinstance(mamba_type, str)
 
     selected_backend = None
@@ -144,7 +147,7 @@ def _cached_get_mamba_attn_backend(
         selected_backend = MambaAttentionBackendEnum[backend_name]
     except KeyError as e:
         raise ValueError(
-            f"Invalid mamba attention backend type: '{backend_name}'. Valid "
+            f"Invalid mamba attention backend type: '{mamba_type}'. Valid "
             f"backends are: {list(MambaAttentionBackendEnum.__members__.keys())}"
         ) from e
 
