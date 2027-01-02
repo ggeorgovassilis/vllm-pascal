@@ -110,6 +110,7 @@ _CONFIG_REGISTRY: dict[str, type[PretrainedConfig]] = LazyConfigDict(
     qwen3_next="Qwen3NextConfig",
     qwen3_5="Qwen3_5Config",
     qwen3_5_moe="Qwen3_5MoeConfig",
+    qwen4_exp="Qwen4ExpConfig",
     lfm2_moe="Lfm2MoeConfig",
     tarsier2="Tarsier2Config",
 )
@@ -163,7 +164,18 @@ class HFConfigParser(ConfigParserBase):
         if (hf_overrides := kwargs.pop("hf_overrides", None)) is not None:
             model_type = hf_overrides.get("model_type", model_type)
 
-        if model_type in _CONFIG_REGISTRY:
+        if model_type == "qwen4_moe":
+            from vllm.transformers_utils.configs.qwen4_exp import Qwen4ExpConfig
+
+            for section in ("text", "vision"):
+                if f"{section}_config" in config_dict:
+                    config_dict[f"{section}_config"]["model_type"] = (
+                        f"qwen4_exp_{section}"
+                    )
+            config_dict["model_type"] = "qwen4_exp"
+            kwargs.setdefault("name_or_path", str(model))
+            config = Qwen4ExpConfig.from_dict(config_dict, **kwargs)
+        elif model_type in _CONFIG_REGISTRY:
             config_class = _CONFIG_REGISTRY[model_type]
             config = config_class.from_pretrained(
                 model,
