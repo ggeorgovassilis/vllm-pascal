@@ -173,7 +173,7 @@ from vllm.v1.spec_decode.ngram_proposer_gpu import (
 from vllm.v1.spec_decode.suffix_decoding import SuffixDecodingProposer
 from vllm.v1.structured_output.utils import apply_grammar_bitmask
 from vllm.v1.utils import CpuGpuBuffer, record_function_or_nullcontext
-from vllm.v1.worker import mamba_utils
+from vllm.v1.worker import mamba_utils, ple_ngram_state
 from vllm.v1.worker.cp_utils import (
     check_attention_cp_compatibility,
     get_total_cp_world_size,
@@ -809,6 +809,11 @@ class GPUModelRunner(
         self.kv_connector_output: KVConnectorOutput | None = None
         self.mamba_state_idx: dict[str, int] = {}
         self._mamba_copy_bufs: mamba_utils.MambaCopyBuffers | None = None
+        # PLE/ngram model inputs (lazy; allocated only when the model exposes
+        # get_ple_ngram_config()).
+        self._ple_ngram_state: ple_ngram_state.PleNgramState | None = None
+        self._ple_ngram_config_resolved = False
+        self._ple_ngram_config: tuple[int, int] | None = None
         self.layerwise_nvtx_hooks_registered = False
 
     def update_max_model_len(self, max_model_len: int) -> None:
@@ -912,6 +917,69 @@ class GPUModelRunner(
                 self._make_buffer,
             )
         return self._mamba_copy_bufs
+
+    def _get_ple_ngram_config(self) -> tuple[int, int] | None:
+        """Resolve the model's optional PLE/ngram hook (cached)."""
+        if not self._ple_ngram_config_resolved:
+            model = getattr(self, "model", None)
+            self._ple_ngram_config = ple_ngram_state.get_ple_ngram_config(model)
+            self._ple_ngram_config_resolved = True
+        return self._ple_ngram_config
+
+    def _get_ple_ngram_state(self) -> ple_ngram_state.PleNgramState | None:
+        """Lazily allocate the PLE/ngram context state.
+
+        Returns None for non-PLE models without allocating any buffer.
+        """
+        config = self._get_ple_ngram_config()
+        if config is None:
+            return None
+        if self._ple_ngram_state is None:
+            ngram_size, eos_token_id = config
+            self._ple_ngram_state = ple_ngram_state.PleNgramState(
+                max_num_reqs=self.max_num_reqs,
+                ngram_size=ngram_size,
+                eos_token_id=eos_token_id,
+                make_buffer=self._make_buffer,
+            )
+        return self._ple_ngram_state
+
+    def _ple_model_kwargs(self, is_dummy: bool) -> dict[str, Any]:
+        """Build PLE/ngram model kwargs and update the GPU buffers.
+
+        Returns {} (and touches nothing) for non-PLE models. For PLE models
+        fills the persistent ``ngram_context`` buffer for a real input batch
+        or an all-EOS dummy batch, issues the non-blocking H2D copy, and
+        returns the full ``query_start_loc`` and ``ngram_context`` buffers.
+        """
+        state = self._get_ple_ngram_state()
+        if state is None:
+            return {}
+        if is_dummy:
+            state.fill_dummy()
+        else:
+            state.fill_from_input_batch(self.input_batch)
+        state.copy_to_gpu()
+        return {
+            "query_start_loc": self.query_start_loc.gpu,
+            "ngram_context": state.ngram_context.gpu,
+        }
+
+    def _check_ple_async_scheduling(self) -> None:
+        """Fail if a PLE/ngram model is used with async scheduling.
+
+        First milestone: the ngram context is built on the CPU from
+        InputBatch.token_ids_cpu, which contains -1 placeholders for sampled
+        tokens under async scheduling. Catch this here even if config-time
+        detection (model_config_uses_ple) missed the model.
+        """
+        if self._get_ple_ngram_config() is not None and self.use_async_scheduling:
+            raise ValueError(
+                "PLE/ngram models require --no-async-scheduling in this "
+                "milestone because the ngram context is built from CPU token "
+                "ids that are placeholders under async scheduling. Re-launch "
+                "with --no-async-scheduling."
+            )
 
     def _init_model_kwargs(self):
         model_kwargs = dict[str, Any]()
@@ -3022,6 +3090,11 @@ class GPUModelRunner(
             encoder_outputs = self._execute_mm_encoder(scheduler_output)
             model_kwargs.update({"encoder_outputs": encoder_outputs})
 
+        # PLE/ngram models need their per-step context and query_start_loc
+        # buffers on every preprocessing path (text-only, prompt embeds,
+        # multimodal, encoder-decoder).
+        model_kwargs.update(self._ple_model_kwargs(is_dummy=False))
+
         return (
             input_ids,
             inputs_embeds,
@@ -4452,6 +4525,12 @@ class GPUModelRunner(
             scope="global",
         )
 
+        # The model hook cache must be reset if load_model() is called again
+        # (e.g. reloading weights under a new model object).
+        self._ple_ngram_config_resolved = False
+        self._ple_ngram_config = None
+        self._ple_ngram_state = None
+
         if self.parallel_config.enable_eplb:
             self.eplb_state = EplbState(self.parallel_config, self.device)
             eplb_models = 0
@@ -4465,6 +4544,10 @@ class GPUModelRunner(
                 self.model = model_loader.load_model(
                     vllm_config=self.vllm_config, model_config=self.model_config
                 )
+                # Hard guard: PLE/ngram models require synchronous scheduling
+                # in this milestone (the CPU-built ngram context reads -1
+                # placeholders under async scheduling).
+                self._check_ple_async_scheduling()
                 if self.lora_config:
                     self.model = self.load_lora_model(
                         self.model, self.vllm_config, self.device
@@ -5072,6 +5155,21 @@ class GPUModelRunner(
         # protocol so that back-to-back dummy/real steps don't overwrite
         # pinned memory while a prior non_blocking H2D DMA is still reading.
         with self.synchronize_input_prep():
+            ple_state = self._get_ple_ngram_state()
+            ple_model_kwargs: dict[str, Any] = {}
+            if ple_state is not None:
+                # PLE/ngram models consume the full query_start_loc buffer
+                # (max_num_reqs + 1) with trailing zero-length padded
+                # requests and an all-EOS ngram_context for dummy/profile/
+                # capture runs. Fill both inside the synchronize_input_prep
+                # event protocol (pinned buffer reuse).
+                cum_num_tokens, _ = self._get_cumsum_and_arange(num_scheduled_tokens)
+                self.query_start_loc.np[0] = 0
+                self.query_start_loc.np[1 : num_reqs + 1] = cum_num_tokens
+                self.query_start_loc.np[num_reqs + 1 :].fill(cum_num_tokens[-1])
+                self.query_start_loc.copy_to_gpu()
+                ple_model_kwargs = self._ple_model_kwargs(is_dummy=True)
+
             # If force_attention is True, we always capture attention.
             # Otherwise, it only happens for cudagraph_runtime_mode=FULL.
             if force_attention or cudagraph_runtime_mode == CUDAGraphMode.FULL:
@@ -5089,8 +5187,9 @@ class GPUModelRunner(
                 self.seq_lens.copy_to_gpu()
 
                 cum_num_tokens, _ = self._get_cumsum_and_arange(num_scheduled_tokens)
-                self.query_start_loc.np[1 : num_reqs + 1] = cum_num_tokens
-                self.query_start_loc.copy_to_gpu()
+                if ple_state is None:
+                    self.query_start_loc.np[1 : num_reqs + 1] = cum_num_tokens
+                    self.query_start_loc.copy_to_gpu()
 
                 pad_attn = cudagraph_runtime_mode == CUDAGraphMode.FULL
                 attn_metadata, _ = self._build_attention_metadata(
@@ -5128,6 +5227,9 @@ class GPUModelRunner(
             else:
                 input_ids = self.input_ids.gpu[:num_tokens_padded]
                 inputs_embeds = None
+
+            if ple_model_kwargs:
+                model_kwargs.update(ple_model_kwargs)
 
             if self.uses_mrope:
                 positions = self.mrope_positions.gpu[:, :num_tokens_padded]
