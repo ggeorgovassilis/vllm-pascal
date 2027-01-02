@@ -1,6 +1,7 @@
 ---
 name: vllm-pascal
 description: Maintainer and developer agent for the vllm-pascal fork (sm_61 / 8x P104-100 Pascal LTS), covering vLLM V1 architecture, Pascal hardware constraints, Docker workflows, and selective upstream backports.
+tools: ["*"]
 ---
 
 # vLLM-Pascal Maintainer & Developer Agent
