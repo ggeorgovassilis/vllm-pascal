@@ -10,6 +10,21 @@ CC 6.1) on 2027-01-01. The #17 branch is merged into `main` at merge commit
 `a220b20cf` (branch commits `37afbfc76`..`19a7114c7`, including report/docs
 `1c6e47953` and test nit-fix `19a7114c7`).
 
+**Update (#16):** the `CUDA_PAGED_ATTN` hybrid-GDN decode defect diagnosed in
+§6 was isolated and fixed in ticket #16 (branch
+`16-pascal-attention-swa-backports`, **in review and not yet merged into
+`main`**): the hybrid attention/Mamba block-major KV cache made
+`ops.reshape_and_cache` write at the packed block stride while decode read at
+the 2× block stride. `CudaPagedAttentionImpl.do_kv_cache_update` now writes
+via the stride-aware `triton_reshape_and_cache_flash`. The default
+`CUDA_PAGED_ATTN` backend was re-validated on real sm_61 for Qwen3.6-35B-A3B
+TP=8 (health 396 s, model load 185.08 s, KV 0.87 GiB / 22,848 tokens, peak
+6,911 MiB, warm sky TTFT 1.392 s / decode 1.528 tok/s, needle `7641` at
+1,715/3,393/4,872 tokens, tool calls parse, prefix-cache hits correct) and
+Qwen3.5-0.8B; `--attention-backend TRITON_ATTN` is **no longer required** and
+remains a working alternative. See
+[docs/pascal-attention-swa-backports.md](pascal-attention-swa-backports.md).
+
 Everything in this report is either **verified (local)**, **verified
 (upstream)**, **verified (sm_61)**, or **(unverified)** as labelled below; no
 claim is made for an unlabelled measurement.
@@ -298,7 +313,10 @@ the `CUDA_PAGED_ATTN` decode defect; see §6). Artifacts:
 The recipe below was validated on 2027-01-01 with `--attention-backend
 TRITON_ATTN` and prefix caching enabled. It is the canonical Qwen3.6-35B-A3B
 recipe for 8× P104-100. Drop `--enable-prefix-caching --mamba-cache-mode align`
-for the no-prefix baseline.
+for the no-prefix baseline. (**Update (#16)**: `--attention-backend
+TRITON_ATTN` is no longer required; the default `CUDA_PAGED_ATTN` backend was
+re-validated on real sm_61 with the same recipe minus that flag, see §6.6 and
+[docs/pascal-attention-swa-backports.md](pascal-attention-swa-backports.md).)
 
 ```bash
 docker run -d --name recipe-baseline --gpus all --shm-size 4g \
@@ -397,6 +415,8 @@ Both miss and cached-reuse outputs were correct, and cache granularity is 272
 tokens. The Mamba `align` "experimental" warning is still logged. Prefix
 caching was **reliable** under `TRITON_ATTN`; the corrupted cached-prefix
 outputs seen in Phase 3b were the `CUDA_PAGED_ATTN` decode bug (§6).
+(**Update (#16)**: prefix caching also works with the default
+`CUDA_PAGED_ATTN` backend after the hybrid KV write-stride fix; see §6.6.)
 
 ### 5.8 First-request warm-up anomaly (unverified cause)
 
@@ -479,21 +499,93 @@ chunked prefill or the checkpoint. Exonerations:
   on the same GPU.
 - **General sm_61 infrastructure**: Qwen2.5-0.5B is coherent.
 
-`--attention-backend TRITON_ATTN` fixes the issue and is therefore mandatory
-in the validated Qwen3.6 recipe. The exact line-level defect was **not
-isolated**; the candidates are the `CUDA_PAGED_ATTN` hybrid block-splitting /
-decode kernel composition on sm_61.
+`--attention-backend TRITON_ATTN` fixes the issue and was therefore mandatory
+in the validated Qwen3.6 recipe at the time. The exact line-level defect was
+**not isolated** in #17; the candidates were the `CUDA_PAGED_ATTN` hybrid
+block-splitting / decode kernel composition on sm_61. (It was isolated and
+fixed in #16; see §6.6.)
+
+### 6.6 Update (#16): root cause isolated and fixed
+
+The isolated defect from §6 is the **hybrid attention/Mamba KV-cache write
+stride**. For hybrid attention+Mamba models,
+`GPUModelRunner._update_hybrid_attention_mamba_layout`
+(`vllm/v1/worker/gpu_model_runner.py:6310`, flip at `:6332`) flips the
+`(2, num_blocks, ...)` attention KV cache to block-major
+`[num_blocks][2][block_size][kv_heads][head_size]`; `PagedAttention.split_kv_cache`
+then returns key/value views with a 2× block stride. The read paths
+(`paged_attention_v1/v2` and the Triton decode path) honour tensor strides,
+but `CudaPagedAttentionImpl.do_kv_cache_update` called
+`PagedAttention.write_to_paged_cache` → `ops.reshape_and_cache` →
+`csrc/cache_kernels.cu:142`, which hardcodes the packed block stride
+(`:176-183`), so decode read block `b` from data written for block `2b`.
+Prefill logits came from SDPA over q/k/v, so first-token distributions matched
+(§6.3).
+
+Fix (branch `16-pascal-attention-swa-backports`, commit `0467eeb31`, **in
+review, not yet merged into `main`**): `do_kv_cache_update`
+(`vllm/v1/attention/backends/cuda_paged_attn.py:583`) now writes via the
+stride-aware `triton_reshape_and_cache_flash` (`:608`), with the same fp8
+`.view(self.fp8_dtype)` handling as `TritonAttentionImpl`. Pure Python; no
+native rebuild. This makes the default `CUDA_PAGED_ATTN` correct for
+Qwen3.5-family hybrid GDN models on sm_61; `--attention-backend TRITON_ATTN`
+is no longer required (it remains a working alternative).
+
+Validation (real sm_61, image `vllm-pascal:16-sm61-test`,
+`0.1.dev14662+g1c8b32bc7`, torch `2.10.0+cu126`, rebuilt native key
+`sha256-3368ad19104ebada`):
+
+- Opt-in hybrid-GDN E2E test
+  `tests/models/language/generation/test_pascal_hybrid_gdn_decode.py`
+  (Qwen3.5-0.8B): 1 passed in 195.72 s; CUDA_PAGED_ATTN vs TRITON_ATTN
+  tokens/logprobs match; the pre-fix hybrid round-trip key error 4.23 and
+  second-token logprob diff 0.21–1.65 dropped to ≤0.0005.
+- Qwen3.6-35B-A3B GPTQ-Int4 TP=8 with the default `CUDA_PAGED_ATTN` backend
+  (no `--attention-backend` flag; server log `Using CUDA_PAGED_ATTN attention
+  backend out of potential backends: ['CUDA_PAGED_ATTN', 'TRITON_ATTN']`):
+  health 396 s, model load 185.08 s (weights 168.5 s), KV 0.87 GiB / 22,848
+  tokens, block 272, peak 6,911 MiB of 8,192 MiB per GPU; coherent
+  Hello/sky/France/raw France/Germany; needle `7641` at 1,715 / 3,393 / 4,872
+  tokens greedy and sampled; tool calls parse (`finish_reason=tool_calls`,
+  `get_weather {"city":"Paris"}`, greedy and sampled thinking off; sampled
+  thinking also parsed); prefix caching: 3,393-token run 2
+  `cached_tokens=3264`, TTFT 2.842 s → `7641`; 4,872-token run 2
+  `cached_tokens=4624` → `7641`; tool repeat `cached_tokens=272`, parsed;
+  warm sky request (~62 tokens, no thinking) TTFT 1.392 s, decode
+  1.528 tok/s, wall 41.98 s (vs #17 `TRITON_ATTN` 1.333 s / 1.625 tok/s /
+  36.99 s, 58 tokens; the #16 run had prefix caching ON). Caveat: the greedy
+  thinking-mode tool call hit `max_tokens=400` (thinking trace cut
+  mid-tool-call at 264.9 s; #17's greedy thinking run finished in ~105 s) — a
+  budget/length anomaly, not a correctness failure; the sampled thinking tool
+  call worked.
+- Qwen3.5-0.8B hybrid GDN is covered by the opt-in test above and by the
+  default-backend validation; no new defect was observed.
 
 ## 7. Limitations and open items
 
 All items below are **(unverified)** or follow-ups unless noted.
 
-- **Exact `CUDA_PAGED_ATTN` hybrid-decode defect not isolated**: follow-up fix
-  or default hybrid GDN models to `TRITON_ATTN` on sm_61 (separate ticket
-  candidate). All of this is `main`-pre-existing.
-- **Prefix caching requires `TRITON_ATTN`**; `--mamba-cache-mode align` logs
-  an "experimental" support warning and `all` is rejected for Qwen3.5-family
+- **Exact `CUDA_PAGED_ATTN` hybrid-decode defect not isolated** — *resolved
+  in #16*: the root cause was the hybrid attention/Mamba block-major KV-cache
+  write stride (`ops.reshape_and_cache` ignored strides while decode read at
+  the 2× block stride); `CudaPagedAttentionImpl.do_kv_cache_update` now writes
+  via the stride-aware `triton_reshape_and_cache_flash` on branch
+  `16-pascal-attention-swa-backports` (**in review, not yet merged into
+  `main`**). The default backend was re-validated on real sm_61 on
+  Qwen3.6-35B-A3B TP=8 and Qwen3.5-0.8B; see §6.6 and
+  [docs/pascal-attention-swa-backports.md](pascal-attention-swa-backports.md).
+- **Prefix caching requires `TRITON_ATTN`** — *resolved in #16*: prefix
+  caching works reliably with the default `CUDA_PAGED_ATTN` after the fix
+  (validated on Qwen3.6-35B-A3B TP=8: `cached_tokens=3264` at 3,393 tokens
+  and `cached_tokens=4624` at 4,872 tokens, both answering `7641`, tool
+  repeat `cached_tokens=272` parsed). `--mamba-cache-mode align` still logs an
+  "experimental" support warning and `all` is rejected for Qwen3.5-family
   models.
+- **#16 follow-ups** (open): `rocm_attn.py` inherits the same sliding-window
+  off-by-one and may share a latent stride issue for power-of-two blocks on
+  ROCm (out of scope); ALiBi + SWA prefill on Pascal remains a pre-existing
+  limitation; an optional native stride-aware `reshape_and_cache` perf
+  follow-up is documented in the #16 report.
 - **First-request warm-up overhead** (latency only, content identical) was
   observed but not investigated.
 - **Vision tower**: `--language-model-only` zeroes modality limits, but the
@@ -532,5 +624,6 @@ All items below are **(unverified)** or follow-ups unless noted.
 | Tests on real sm_61 | §5.2; logs `/home/george/v17-validation/branch-*.log` |
 | Serving recipe | §5.3; Phase 3d logs `/home/george/v17-validation/recipe-*`, scripts `recipe-*.sh` / `recipe-work/` |
 | Diagnosis | §6; logs `/home/george/v17-validation/diag-*`, scripts `diag-work/`; control model `/data/models/qwen3.5-0.8b` |
+| #16 fix and re-validation | §6.6; branch `16-pascal-attention-swa-backports` (in review, not yet merged); report [docs/pascal-attention-swa-backports.md](pascal-attention-swa-backports.md); image `vllm-pascal:16-sm61-test` (`0.1.dev14662+g1c8b32bc7`, native key `sha256-3368ad19104ebada`) |
 | Validation artifacts (frankenrig, not committed) | `/home/george/v17-validation/` (`baseline-*`, `branch-*`, `e2e-*`, `diag-*`, `recipe-*`, `triton-cache/`); source `/home/george/v17-src`; checkpoint `/data/models/qwen3.6-35b-a3b-gptq-int4` |
-| Prior reports | [docs/pascal-quantization-feasibility.md](pascal-quantization-feasibility.md) (#15); [docs/pascal-offload-feasibility.md](pascal-offload-feasibility.md) (#18) |
+| Prior reports | [docs/pascal-quantization-feasibility.md](pascal-quantization-feasibility.md) (#15); [docs/pascal-offload-feasibility.md](pascal-offload-feasibility.md) (#18); [docs/pascal-attention-swa-backports.md](pascal-attention-swa-backports.md) (#16) |
