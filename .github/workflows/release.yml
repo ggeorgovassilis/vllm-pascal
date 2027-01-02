@@ -1,13 +1,6 @@
 name: Release
 
 on:
-  push:
-    tags:
-      # GitHub tag filters are glob patterns, not regexes. This broad filter
-      # catches candidate release tags (including malformed ones such as v1.2
-      # or v1.2.3-pascal.1); the `validate` job enforces the strict SemVer
-      # pattern vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-rc.N and fails clearly.
-      - 'v*'
   workflow_dispatch:
     inputs:
       tag:
@@ -49,23 +42,12 @@ jobs:
       - name: Resolve and validate tag syntax
         id: resolve
         env:
-          EVENT_NAME: ${{ github.event_name }}
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
           INPUT_DRAFT: ${{ inputs.draft }}
-          REF_NAME: ${{ github.ref_name }}
-          REF_TYPE: ${{ github.ref_type }}
         run: |
           set -euo pipefail
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            tag="$INPUT_TAG"
-          else
-            if [ "$REF_TYPE" != "tag" ]; then
-              echo "::error::Release workflow must be triggered by a v* tag push or workflow_dispatch."
-              exit 1
-            fi
-            tag="$REF_NAME"
-          fi
+          tag="$INPUT_TAG"
 
           # Strict SemVer 2.0 tag that maps cleanly to PEP 440 via setuptools-scm:
           # vX.Y.Z -> X.Y.Z and vX.Y.Z-rc.N -> X.Y.ZrcN.
@@ -83,11 +65,6 @@ jobs:
             true|True|TRUE) draft=true ;;
             *) draft=false ;;
           esac
-          if [ "$EVENT_NAME" != "workflow_dispatch" ]; then
-            dry_run=false
-            draft=false
-          fi
-
           {
             echo "tag=$tag"
             echo "checkout_ref=refs/tags/$tag"
@@ -114,7 +91,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$CHECKOUT_OUTCOME" != "success" ]; then
-            echo "::error::Release tag '${TAG}' does not exist in ${GITHUB_REPOSITORY} or could not be checked out as refs/tags/${TAG}. Push the annotated tag first, or check the workflow_dispatch 'tag' input."
+            echo "::error::Release tag '${TAG}' does not exist in ${GITHUB_REPOSITORY} or could not be checked out as refs/tags/${TAG}. Push the annotated tag first, then run the Release workflow manually (Actions -> Release -> Run workflow, or: gh workflow run release.yml --ref main -f tag=${TAG}), or check the workflow_dispatch 'tag' input."
             exit 1
           fi
 
