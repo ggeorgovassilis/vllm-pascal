@@ -15,12 +15,12 @@ merged upstream.
 | GitHub parent | <https://github.com/uaysk/vllm-pascal> |
 | Upstream | <https://github.com/vllm-project/vllm> |
 | Fork base | `5d6aae457` — upstream vLLM through ~March 2026 |
-| HEAD (`main`) | `a4b07edb2` "docs: mark #17 FLA/GDN branch merged into main" (on top of the #17 merge `a220b20cf` "Merge Pascal sm_61 FLA/GDN audit, backports and Qwen3.6-35B-A3B validation (#17)", which includes `5cd0561c4` merge of #15, `e104c7d2e` "agent", #15 commits `3f3087d1e`..`ed0235847`, `451df200d` (#18) and `6a4f2cbbf` (#15) docs recording the `vllm-pascal:5-sm61` rebuild from merged main, and #17 commits `37afbfc76`..`19a7114c7`) |
+| HEAD (`main`) | `34e79bd7f` "Merge Pascal sm_61 attention/SWA fixes, hybrid KV write-stride fix and verified backports (#16)" (on top of `a4b07edb2` "docs: mark #17 FLA/GDN branch merged into main", which is on top of the #17 merge `a220b20cf` "Merge Pascal sm_61 FLA/GDN audit, backports and Qwen3.6-35B-A3B validation (#17)"; includes `16-pascal-attention-swa-backports` commits `aeb58aae7`..`49ab1ab56`; the #17 merge includes `5cd0561c4` merge of #15, `e104c7d2e` "agent", #15 commits `3f3087d1e`..`ed0235847`, `451df200d` (#18) and `6a4f2cbbf` (#15) docs recording the `vllm-pascal:5-sm61` rebuild from merged main, and #17 commits `37afbfc76`..`19a7114c7`) |
 | `#2` branch | `2-sm61-256k-context` (code commits `176e0d040`, `736ba6f39`, `553ffa3f0` + docs commits starting at `45a70869f`); merged into `main` (code+docs range `176e0d040`..`45a70869f`; main tip `69c820bee`) |
 | `#18` branch | `18-pascal-offload-feasibility` (commits `9ec9e8798`..`39dd57346`, incl. Batch 1 offloader backports, adapted `#62054`, `torch_utils.py` fixes, `tools/pascal_offload_bench/`); merged into `main` (merge commit `a51c34443`) |
 | `#15` branch | `15-pascal-quantization` (commits `3f3087d1e`..`ed0235847`: code `3f3087d1e`, report `cbfb4d9b0`, docs `ed0235847`); merged into `main` (merge commit `5cd0561c4`) |
 | `#17` branch | `17-pascal-fla-gdn` (commits `37afbfc76`..`19a7114c7`: code `37afbfc76`, `368c453aa`; merge of `main` `9d40e935e` at `001d1b67f`; report/docs `1c6e47953`; test nit-fix `19a7114c7`); merged into `main` (merge commit `a220b20cf`) |
-| `#16` branch | `16-pascal-attention-swa-backports` (commits `aeb58aae7`..`HEAD`: SWA fix `aeb58aae7`, hybrid KV write-stride fix `0467eeb31`, `#75084` `819f21204`, prefix_prefill backports `bd8ae9939`, MoE backports `16af91202`, TRITON_ATTN backports `6918984dc`; merges `54805dd74`, `c67e40da7`, `05b8d7e74`, `1c8b32bc7`; report/docs commit on top of `1c8b32bc7`); **in review, not yet merged into `main`** |
+| `#16` branch | `16-pascal-attention-swa-backports` (commits `aeb58aae7`..`49ab1ab56`: SWA fix `aeb58aae7`, hybrid KV write-stride fix `0467eeb31`, `#75084` `819f21204`, prefix_prefill backports `bd8ae9939`, MoE backports `16af91202`, TRITON_ATTN backports `6918984dc`; merges `54805dd74`, `c67e40da7`, `05b8d7e74`, `1c8b32bc7`; report/docs `90c568150`, `b7a4b0888`, `49ab1ab56`); merged into `main` (merge commit `34e79bd7f`) |
 | Tags | none in this clone (`git describe --tags` fails) |
 
 Five commits by `uaysk` sit on `5d6aae457`, ending at `36e14f2c1`: `148ea5381`
@@ -183,12 +183,12 @@ merge of `main` at `001d1b67f`, report/docs `1c6e47953`, test nit-fix
   and the README's
   [Qwen3.6 recipe](README.md#run-qwen36-35b-a3b-on-8x-p104-100).
 
-The #16 branch `16-pascal-attention-swa-backports` (**in review, not yet
-merged into `main`**; commits `aeb58aae7` (SWA fix), `0467eeb31` (hybrid KV
-write-stride fix), `819f21204` (`#75084`), `bd8ae9939` (prefix_prefill
-backports), `16af91202` (MoE backports), `6918984dc` (TRITON_ATTN backports),
-merges `54805dd74`, `c67e40da7`, `05b8d7e74`, `1c8b32bc7`, plus report/docs
-commit) adds:
+The #16 branch `16-pascal-attention-swa-backports` (merged into `main` at merge
+commit `34e79bd7f`; commits `aeb58aae7`..`49ab1ab56`: SWA fix `aeb58aae7`,
+hybrid KV write-stride fix `0467eeb31`, `819f21204` (`#75084`), `bd8ae9939`
+(prefix_prefill backports), `16af91202` (MoE backports), `6918984dc`
+(TRITON_ATTN backports), merges `54805dd74`, `c67e40da7`, `05b8d7e74`,
+`1c8b32bc7`, report/docs `90c568150`, `b7a4b0888`, `49ab1ab56`) adds:
 
 - **SWA fix in `CUDA_PAGED_ATTN`** (`vllm/v1/attention/backends/cuda_paged_attn.py`):
   removed the unreachable `_run_sdpa_sliding_window_prefill` fast path and its
@@ -457,9 +457,9 @@ environment rather than assuming a P40.
 - Images built before the #2 merge (e.g. `bf7289df1`) predate the #2
   eager-compile fixes; rebuild `vllm-pascal:5-sm61` from `main` before use
   (the frankenrig `vllm-pascal:5-sm61` tag was rebuilt from merged `main` at
-  `5cd0561c4` on 2027-01-01: image `8c268d3f0fb6`, vllm
-  `0.1.dev14642+g5cd0561c4.d20270101`, native key
-  `sha256-c2b96af3f3190fed`).
+  `34e79bd7f` on 2027-01-02: image `2f4c9d849386`, vllm
+  `0.1.dev14666+g34e79bd7f.d20270102`, native key
+  `sha256-3368ad19104ebada`).
 - Measured tables, model-by-model go/no-go envelopes (#13/#19) and gaps:
   [docs/pascal-offload-feasibility.md](docs/pascal-offload-feasibility.md).
 
@@ -549,8 +549,8 @@ environment rather than assuming a P40.
 
 **Attention, SWA and verified backports (#16):**
 
-- Branch `16-pascal-attention-swa-backports` is **in review, not yet merged
-  into `main`**; see
+- Merged into `main` at merge commit `34e79bd7f` (branch
+  `16-pascal-attention-swa-backports`, commits `aeb58aae7`..`49ab1ab56`); see
   [docs/pascal-attention-swa-backports.md](docs/pascal-attention-swa-backports.md).
 - **SWA routing and window semantics**: sliding-window layers on
   `CUDA_PAGED_ATTN` are memory-bounded and window-correct. The unreachable
@@ -602,6 +602,20 @@ environment rather than assuming a P40.
   (health 396 s, load 185.08 s, KV 0.87 GiB / 22,848 tokens, peak 6,911 MiB,
   needle 7641, tool calls parse, prefix-cache hits correct, warm sky
   TTFT 1.392 s / decode 1.528 tok/s).
+- **Canonical images rebuilt from merged `main`** (2027-01-02; native key
+  unchanged `sha256-3368ad19104ebada`, base `sha256-39ad81479a7374f5`):
+  `vllm-pascal:5-sm61` → image `2f4c9d849386`
+  (`sha256:2f4c9d849386505fe5441cbe61251ff52846e3d34aecb369d92e9e1beb721786`),
+  vllm `0.1.dev14666+g34e79bd7f.d20270102`, torch `2.10.0+cu126`, runtime
+  build 60.25 s, source parity verified for the #16 files, GPU smoke OK on
+  P104 (CC 6.1); `vllm-pascal:5-sm61-test` → image `fda8b33ad9ee`
+  (`sha256:fda8b33ad9ee9b2be96d926f297ba835ef7a2dc17df9b80ec430d7375a7d7260`),
+  same vllm version, 21 passed in 14.60 s
+  (`test_moe_align_block_size_rejects_noncontiguous_topk_ids` +
+  `test_pascal_swa_attention.py`). The branch validation image
+  `vllm-pascal:16-sm61-test` (`306cfbc4...`) is kept as-is; branch
+  `16-pascal-attention-swa-backports` still exists (tip `49ab1ab56`, pushed)
+  and the 4 helper port worktrees/branches were pruned.
 - **Qwen2.5 SWA caveat**: `Qwen/Qwen2.5-0.5B-Instruct`'s HF config has
   `use_sliding_window: false` (so `sliding_window=None`); the SWA path was
   exercised E2E via `hf_overrides={"sliding_window": 512, "use_sliding_window":

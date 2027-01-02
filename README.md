@@ -250,12 +250,14 @@ experts are int4, everything else is BF16 loaded as fp16). Download that
 repository with the Hugging Face client of your choice into
 `/data/models/qwen3.6-35b-a3b-gptq-int4`.
 
-The #17 changes are merged into `main` at merge commit `a220b20cf`; build the
-serving image `vllm-pascal:5-sm61` from merged `main`. The #16 fix
-(`16-pascal-attention-swa-backports`, **in review and not yet merged into
-`main`**) resolves the default `CUDA_PAGED_ATTN` decode defect for
-Qwen3.5-family hybrid GDN models; the default-backend validation used the
-branch test image `vllm-pascal:16-sm61-test`
+The #17 changes are merged into `main` at merge commit `a220b20cf` and the #16
+fixes are merged into `main` at merge commit `34e79bd7f`; build the serving
+image `vllm-pascal:5-sm61` from merged `main`. The canonical frankenrig tag
+was rebuilt from merged `main` at `34e79bd7f` on 2027-01-02: image
+`2f4c9d849386`, vllm `0.1.dev14666+g34e79bd7f.d20270102`, torch
+`2.10.0+cu126`. The #16 fixes resolve the default `CUDA_PAGED_ATTN` decode
+defect for Qwen3.5-family hybrid GDN models; the default-backend validation
+used the branch test image `vllm-pascal:16-sm61-test`
 (`0.1.dev14662+g1c8b32bc7`, torch `2.10.0+cu126`), while the #17 measurements
 used `vllm-pascal:17-sm61-test` (`0.1.dev14646+g368c453aa`). The command below
 uses the canonical runtime tag; on a tree that predates the #16 merge, add
@@ -292,7 +294,7 @@ Flags and caveats:
   the packed block stride while decode read at the 2× block stride. #16 fixes
   the write in `do_kv_cache_update` to use the stride-aware
   `triton_reshape_and_cache_flash` (branch
-  `16-pascal-attention-swa-backports`, in review, not yet merged into `main`).
+  `16-pascal-attention-swa-backports`, merged into `main` at `34e79bd7f`).
   The default backend was re-validated on real sm_61 for Qwen3.6-35B-A3B TP=8
   (below) and Qwen3.5-0.8B; `--attention-backend TRITON_ATTN` remains a valid
   alternative and was used for all the #17 measurements in the table below.
@@ -384,8 +386,8 @@ curl http://127.0.0.1:8023/v1/models
 - Long-context serving on Pascal is memory-bounded: the default `CUDA_PAGED_ATTN` path runs the sm_61-tiled Triton prefix-prefill kernel (48 KiB shared-memory limit) and tiles the remaining torch fallbacks with online softmax, so 256K requests do not grow GPU memory with context length. Prefill is slow on 8x P104-100 (4K ~34 s, 16K ~75 s, 128K ~19 min, 261K ~66 min); see the 256K recipe above.
 - RAM offloading on Pascal is a capacity feature, not a speed feature: the #18 spike measured PCIe Gen1 ×4 links on 8x P104-100 (~0.8 GB/s per GPU, ~5 GB/s aggregate pinned), so selective UVA expert offload is the only tolerable MoE path and SATA-only storage streaming is a no-go; see [docs/pascal-offload-feasibility.md](docs/pascal-offload-feasibility.md) for the measured matrix, go/no-go envelopes (#13/#19) and gaps.
 - Quantization on Pascal (merged in #15): AWQ dense (via `awq_dequantize + torch.matmul` on CC < 7.5) and compressed-tensors WNA16 dense (Exllama) are validated on real sm_61 with `--dtype half`; AWQ-backed MoE is rejected below CC 75 and WNA16 MoE is selection-only/unverified E2E; see [docs/pascal-quantization-feasibility.md](docs/pascal-quantization-feasibility.md).
-- Qwen3.6-35B-A3B on 8x P104-100 (#17, default backend fixed by #16): the default `CUDA_PAGED_ATTN` backend now works for Qwen3.5-family hybrid GDN models on sm_61 (the #16 fix writes the hybrid attention/Mamba KV cache via the stride-aware `triton_reshape_and_cache_flash`); `--attention-backend TRITON_ATTN` remains a working alternative. Prefix caching works with `--mamba-cache-mode align`; only the GPTQ-Int4 checkpoint is viable on sm_61 at TP=8; see [docs/pascal-fla-gdn-feasibility.md](docs/pascal-fla-gdn-feasibility.md) and [docs/pascal-attention-swa-backports.md](docs/pascal-attention-swa-backports.md).
-- Sliding-window attention (SWA) on `CUDA_PAGED_ATTN` is memory-bounded and window-correct as of #16: the unreachable dense O(N²)-mask fast path is removed, SWA layers route through `chunked_prefill_paged_decode` (sm_61-tiled Triton prefix-prefill kernel or bounded online-softmax fallback; Triton 2D paged-attention decode with `SLIDING_WINDOW` or bounded key-tiled fallback), and the window-size off-by-one is fixed (`window_left + 1`). Validated E2E on real sm_61 with `hf_overrides` window 512; see [docs/pascal-attention-swa-backports.md](docs/pascal-attention-swa-backports.md).
+- Qwen3.6-35B-A3B on 8x P104-100 (#17; default backend fixed by #16, merged at `34e79bd7f`): the default `CUDA_PAGED_ATTN` backend now works for Qwen3.5-family hybrid GDN models on sm_61 (the #16 fix writes the hybrid attention/Mamba KV cache via the stride-aware `triton_reshape_and_cache_flash`); `--attention-backend TRITON_ATTN` remains a working alternative. Prefix caching works with `--mamba-cache-mode align`; only the GPTQ-Int4 checkpoint is viable on sm_61 at TP=8; see [docs/pascal-fla-gdn-feasibility.md](docs/pascal-fla-gdn-feasibility.md) and [docs/pascal-attention-swa-backports.md](docs/pascal-attention-swa-backports.md). The canonical `vllm-pascal:5-sm61` image rebuilt from merged `main` at `34e79bd7f` is `2f4c9d849386` (vllm `0.1.dev14666+g34e79bd7f.d20270102`).
+- Sliding-window attention (SWA) on `CUDA_PAGED_ATTN` is memory-bounded and window-correct as of #16 (merged at `34e79bd7f`): the unreachable dense O(N²)-mask fast path is removed, SWA layers route through `chunked_prefill_paged_decode` (sm_61-tiled Triton prefix-prefill kernel or bounded online-softmax fallback; Triton 2D paged-attention decode with `SLIDING_WINDOW` or bounded key-tiled fallback), and the window-size off-by-one is fixed (`window_left + 1`). Validated E2E on real sm_61 with `hf_overrides` window 512; see [docs/pascal-attention-swa-backports.md](docs/pascal-attention-swa-backports.md).
 - The validated path is vLLM serving plus Qwen3-ASR transcription / realtime transcription on P40, Voxtral Mini 4B Realtime serving on P40, MinerU2.5 document parsing on P40, 256K-context serving of Qwen3-4B-Instruct-2507 on 8x P104-100, and Qwen3.6-35B-A3B serving on 8x P104-100 (default `CUDA_PAGED_ATTN` after #16, or `--attention-backend TRITON_ATTN`).
 - Browser microphone capture still requires `localhost` or `HTTPS`; that is a browser security rule, not a vLLM limitation.
 

@@ -1,14 +1,17 @@
 # Pascal (sm_61) attention, SWA and verified upstream backports (#16)
 
-Implementation and validation report for ticket #16. All `path:line`
-references are to branch `16-pascal-attention-swa-backports` (worktree
-`.worktrees/16-pascal-attention-swa-backports`), which is **in review and not
-yet merged into `main`**. Branch commits: `aeb58aae7` (SWA fix in
-`CUDA_PAGED_ATTN`), `0467eeb31` (hybrid attention/Mamba KV write-stride fix),
-`819f21204` (`#75084` int32 block IDs), `bd8ae9939` (prefix_prefill backports),
-`16af91202` (MoE backports), `6918984dc` (TRITON_ATTN backports), merges
-`54805dd74`, `c67e40da7`, `05b8d7e74`, `1c8b32bc7`, plus the docs commit on
-top. The code/test diff base is `a4b07edb2` (the `main` tip before #16).
+Implementation and validation report for ticket #16. The changes were merged
+into `main` at merge commit `34e79bd7f` ("Merge Pascal sm_61 attention/SWA
+fixes, hybrid KV write-stride fix and verified backports (#16)"), on top of
+`a4b07edb2`. All `path:line` references are to the
+`16-pascal-attention-swa-backports` branch content as merged (worktree
+`.worktrees/16-pascal-attention-swa-backports` was used for the branch work).
+Branch commits: `aeb58aae7` (SWA fix in `CUDA_PAGED_ATTN`), `0467eeb31`
+(hybrid attention/Mamba KV write-stride fix), `819f21204` (`#75084` int32 block
+IDs), `bd8ae9939` (prefix_prefill backports), `16af91202` (MoE backports),
+`6918984dc` (TRITON_ATTN backports), merges `54805dd74`, `c67e40da7`,
+`05b8d7e74`, `1c8b32bc7`, report/docs `90c568150`, `b7a4b0888`, `49ab1ab56`
+(tip). The code/test diff base is `a4b07edb2` (the `main` tip before #16).
 Upstream PR facts were captured on 2027-01-01 with `gh pr view` / `gh pr diff`
 against `vllm-project/vllm`.
 
@@ -20,6 +23,24 @@ change on the branch is the one-line `TORCH_CHECK(topk_ids.is_contiguous(),
 "topk_ids must be contiguous")` for `#57167`
 (`csrc/moe/moe_align_sum_kernels.cu:482`), which rebuilt the native extension
 under key `sha256-3368ad19104ebada` (base key `sha256-39ad81479a7374f5`).
+
+**Post-merge (2027-01-02):** canonical frankenrig images were rebuilt from
+merged `main` at `34e79bd7f` (native key unchanged
+`sha256-3368ad19104ebada`, base `sha256-39ad81479a7374f5`):
+
+- `vllm-pascal:5-sm61` → image `2f4c9d849386`
+  (`sha256:2f4c9d849386505fe5441cbe61251ff52846e3d34aecb369d92e9e1beb721786`),
+  vllm `0.1.dev14666+g34e79bd7f.d20270102`, torch `2.10.0+cu126`; runtime
+  build 60.25 s; source parity verified for the #16 files; GPU smoke OK on
+  P104 (CC 6.1).
+- `vllm-pascal:5-sm61-test` → image `fda8b33ad9ee`
+  (`sha256:fda8b33ad9ee9b2be96d926f297ba835ef7a2dc17df9b80ec430d7375a7d7260`),
+  same vllm version; 21 passed in 14.60 s
+  (`test_moe_align_block_size_rejects_noncontiguous_topk_ids` +
+  `test_pascal_swa_attention.py`).
+- The branch validation image `vllm-pascal:16-sm61-test` (`306cfbc4...`) is
+  kept as-is; branch `16-pascal-attention-swa-backports` still exists (tip
+  `49ab1ab56`, pushed), and the 4 helper port worktrees/branches were pruned.
 
 Everything below is **verified (local)** (read from this tree at the cited
 `path:line`), **verified (sm_61)** (executed/measured on real frankenrig
@@ -339,10 +360,9 @@ Image `vllm-pascal:16-sm61-test` (`sha256:306cfbc4...`, vllm
 
 ## 8. Residual risks and open items
 
-- **Branch not merged**: `16-pascal-attention-swa-backports` is in review; the
-  default `CUDA_PAGED_ATTN` hybrid-GDN and SWA fixes are not on `main` until
-  merged. On pre-#16 trees the README's Qwen3.6 recipe still needs
-  `--attention-backend TRITON_ATTN`.
+- **Merge status**: #16 is merged into `main` at merge commit `34e79bd7f`; the
+  default `CUDA_PAGED_ATTN` hybrid-GDN and SWA fixes are on `main` (pre-#16
+  trees still need `--attention-backend TRITON_ATTN`).
 - **`rocm_attn.py`**: inherited sliding-window off-by-one and possible latent
   stride issue for power-of-two blocks on ROCm; untested/out of scope.
 - **ALiBi + SWA prefill on Pascal**: pre-existing limitation
@@ -374,7 +394,8 @@ Image `vllm-pascal:16-sm61-test` (`sha256:306cfbc4...`, vllm
 
 | Topic | Where |
 |---|---|
-| #16 branch | `16-pascal-attention-swa-backports`: code `aeb58aae7`, `0467eeb31`, `819f21204`, `bd8ae9939`, `16af91202`, `6918984dc`; merges `54805dd74`, `c67e40da7`, `05b8d7e74`, `1c8b32bc7`; docs commit on top. In review, not yet merged into `main`. |
+| #16 branch | `16-pascal-attention-swa-backports`: code `aeb58aae7`, `0467eeb31`, `819f21204`, `bd8ae9939`, `16af91202`, `6918984dc`; merges `54805dd74`, `c67e40da7`, `05b8d7e74`, `1c8b32bc7`; docs `90c568150`, `b7a4b0888`, `49ab1ab56` (tip). Merged into `main` at merge commit `34e79bd7f`. |
+| Post-merge canonical images | `vllm-pascal:5-sm61` `2f4c9d849386` (`sha256:2f4c9d849386...`, vllm `0.1.dev14666+g34e79bd7f.d20270102`); `vllm-pascal:5-sm61-test` `fda8b33ad9ee` (`sha256:fda8b33ad9ee...`), 21 passed smoke; native key `sha256-3368ad19104ebada` |
 | Diff base | `a4b07edb2` (`main` before #16); `git diff a4b07edb2..HEAD` |
 | Working notes (not committed) | `.worktrees/16-notes/backport-map-attn.md`, `backport-map-v1.md`, `reshape-and-cache-audit.md`, `gdn-decode-diagnosis.md` |
 | SWA fix | §2; `vllm/v1/attention/backends/cuda_paged_attn.py:355`, `:439`, `:548`, `:576`; `vllm/v1/attention/ops/prefix_prefill.py:80`, `:638`, `:918`, `:1093`; `vllm/v1/attention/ops/triton_unified_attention.py:91`, `:288` |

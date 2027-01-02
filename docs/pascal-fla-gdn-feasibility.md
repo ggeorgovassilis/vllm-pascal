@@ -12,8 +12,8 @@ CC 6.1) on 2027-01-01. The #17 branch is merged into `main` at merge commit
 
 **Update (#16):** the `CUDA_PAGED_ATTN` hybrid-GDN decode defect diagnosed in
 §6 was isolated and fixed in ticket #16 (branch
-`16-pascal-attention-swa-backports`, **in review and not yet merged into
-`main`**): the hybrid attention/Mamba block-major KV cache made
+`16-pascal-attention-swa-backports`, merged into `main` at merge commit
+`34e79bd7f`): the hybrid attention/Mamba block-major KV cache made
 `ops.reshape_and_cache` write at the packed block stride while decode read at
 the 2× block stride. `CudaPagedAttentionImpl.do_kv_cache_update` now writes
 via the stride-aware `triton_reshape_and_cache_flash`. The default
@@ -522,8 +522,8 @@ but `CudaPagedAttentionImpl.do_kv_cache_update` called
 Prefill logits came from SDPA over q/k/v, so first-token distributions matched
 (§6.3).
 
-Fix (branch `16-pascal-attention-swa-backports`, commit `0467eeb31`, **in
-review, not yet merged into `main`**): `do_kv_cache_update`
+Fix (branch `16-pascal-attention-swa-backports`, commit `0467eeb31`, merged
+into `main` at merge commit `34e79bd7f`): `do_kv_cache_update`
 (`vllm/v1/attention/backends/cuda_paged_attn.py:583`) now writes via the
 stride-aware `triton_reshape_and_cache_flash` (`:608`), with the same fp8
 `.view(self.fp8_dtype)` handling as `TritonAttentionImpl`. Pure Python; no
@@ -570,8 +570,8 @@ All items below are **(unverified)** or follow-ups unless noted.
   write stride (`ops.reshape_and_cache` ignored strides while decode read at
   the 2× block stride); `CudaPagedAttentionImpl.do_kv_cache_update` now writes
   via the stride-aware `triton_reshape_and_cache_flash` on branch
-  `16-pascal-attention-swa-backports` (**in review, not yet merged into
-  `main`**). The default backend was re-validated on real sm_61 on
+  `16-pascal-attention-swa-backports`, merged into `main` at merge commit
+  `34e79bd7f`. The default backend was re-validated on real sm_61 on
   Qwen3.6-35B-A3B TP=8 and Qwen3.5-0.8B; see §6.6 and
   [docs/pascal-attention-swa-backports.md](pascal-attention-swa-backports.md).
 - **Prefix caching requires `TRITON_ATTN`** — *resolved in #16*: prefix
@@ -624,6 +624,6 @@ All items below are **(unverified)** or follow-ups unless noted.
 | Tests on real sm_61 | §5.2; logs `/home/george/v17-validation/branch-*.log` |
 | Serving recipe | §5.3; Phase 3d logs `/home/george/v17-validation/recipe-*`, scripts `recipe-*.sh` / `recipe-work/` |
 | Diagnosis | §6; logs `/home/george/v17-validation/diag-*`, scripts `diag-work/`; control model `/data/models/qwen3.5-0.8b` |
-| #16 fix and re-validation | §6.6; branch `16-pascal-attention-swa-backports` (in review, not yet merged); report [docs/pascal-attention-swa-backports.md](pascal-attention-swa-backports.md); image `vllm-pascal:16-sm61-test` (`0.1.dev14662+g1c8b32bc7`, native key `sha256-3368ad19104ebada`) |
+| #16 fix and re-validation | §6.6; branch `16-pascal-attention-swa-backports` (merged into `main` at merge commit `34e79bd7f`); report [docs/pascal-attention-swa-backports.md](pascal-attention-swa-backports.md); image `vllm-pascal:16-sm61-test` (`0.1.dev14662+g1c8b32bc7`, native key `sha256-3368ad19104ebada`) |
 | Validation artifacts (frankenrig, not committed) | `/home/george/v17-validation/` (`baseline-*`, `branch-*`, `e2e-*`, `diag-*`, `recipe-*`, `triton-cache/`); source `/home/george/v17-src`; checkpoint `/data/models/qwen3.6-35b-a3b-gptq-int4` |
 | Prior reports | [docs/pascal-quantization-feasibility.md](pascal-quantization-feasibility.md) (#15); [docs/pascal-offload-feasibility.md](pascal-offload-feasibility.md) (#18); [docs/pascal-attention-swa-backports.md](pascal-attention-swa-backports.md) (#16) |
