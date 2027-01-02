@@ -46,9 +46,7 @@ def _paged_attention_2d_shared_memory_bytes(
     q = num_queries_per_kv_padded
     d = head_size_padded
     shared_bytes = (
-        4 * q * d
-        + 2 * block_size * d * element_size
-        + 4 * block_size * max(0, q - d)
+        4 * q * d + 2 * block_size * d * element_size + 4 * block_size * max(0, q - d)
     )
     if element_size >= 4 and q >= d:
         shared_bytes += 4 * q

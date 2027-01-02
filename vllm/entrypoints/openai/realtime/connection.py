@@ -6,6 +6,7 @@ import base64
 import json
 from collections.abc import AsyncGenerator
 from http import HTTPStatus
+from typing import cast
 from uuid import uuid4
 
 import numpy as np
@@ -25,6 +26,7 @@ from vllm.entrypoints.openai.realtime.protocol import (
 from vllm.entrypoints.openai.realtime.serving import OpenAIServingRealtime
 from vllm.exceptions import VLLMValidationError
 from vllm.logger import init_logger
+from vllm.model_executor.models.interfaces import SupportsRealtimeCumulative
 from vllm.renderers.inputs.preprocess import parse_model_prompt
 
 logger = init_logger(__name__)
@@ -300,23 +302,17 @@ class RealtimeConnection:
         """
         from vllm.sampling_params import RequestOutputKind
 
-        model_cls = self.serving.model_cls
+        model_cls = cast(type[SupportsRealtimeCumulative], self.serving.model_cls)
         model_config = self.serving.model_config
         renderer = self.serving.renderer
         stt_config = model_cls.get_speech_to_text_config(
             model_config, self.serving.task_type
         )
 
-        chunk_size_s = float(
-            getattr(model_cls, "realtime_segment_duration_s", 2.0)
-        )
+        chunk_size_s = float(getattr(model_cls, "realtime_segment_duration_s", 2.0))
         chunk_size_samples = max(1, int(round(chunk_size_s * stt_config.sample_rate)))
-        rollback_tokens = int(
-            getattr(model_cls, "realtime_unfixed_token_num", 5)
-        )
-        unfixed_chunk_num = int(
-            getattr(model_cls, "realtime_unfixed_chunk_num", 1)
-        )
+        rollback_tokens = int(getattr(model_cls, "realtime_unfixed_token_num", 5))
+        unfixed_chunk_num = int(getattr(model_cls, "realtime_unfixed_chunk_num", 1))
 
         buffered_audio = np.zeros((0,), dtype=np.float32)
         audio_accum = np.zeros((0,), dtype=np.float32)

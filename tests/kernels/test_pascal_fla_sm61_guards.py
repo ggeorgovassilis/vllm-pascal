@@ -82,9 +82,7 @@ def _autotuner(wrapper):
         ((6, 1), False, False),
     ],
 )
-def test_is_pre_ampere_cuda_capability_matrix(
-    monkeypatch, capability, cuda, expected
-):
+def test_is_pre_ampere_cuda_capability_matrix(monkeypatch, capability, cuda, expected):
     _patch_platform(monkeypatch, capability, cuda)
     assert fla_utils.is_pre_ampere_cuda() is expected
 
@@ -94,10 +92,7 @@ def test_chunk_scaled_dot_kkt_prunes_bk128_on_pre_ampere(monkeypatch):
     # The guard must be wired into the autotuner itself: removing
     # prune_configs_by would make early_config_prune None and fail here.
     assert tuner.early_config_prune is not None
-    assert (
-        tuner.early_config_prune
-        is chunk_scaled_dot_kkt._pre_ampere_config_prune
-    )
+    assert tuner.early_config_prune is chunk_scaled_dot_kkt._pre_ampere_config_prune
 
     full_bks = {c.kwargs.get("BK") for c in tuner.configs}
     assert full_bks == {32, 64, 128}
@@ -138,8 +133,8 @@ def test_pre_ampere_prune_configs_bound(monkeypatch):
     ]
     pruned = chunk_scaled_dot_kkt._pre_ampere_config_prune(configs, {})
     assert [c.kwargs["BK"] for c in pruned] == [32, 64]
-    assert 2 * 64 * 128 * 4 > MAX_SHARED_BYTES
-    assert 2 * 64 * 64 * 4 <= MAX_SHARED_BYTES
+    assert MAX_SHARED_BYTES < 2 * 64 * 128 * 4
+    assert MAX_SHARED_BYTES >= 2 * 64 * 64 * 4
 
     _patch_platform(monkeypatch, (8, 9))
     unpruned = chunk_scaled_dot_kkt._pre_ampere_config_prune(configs, {})

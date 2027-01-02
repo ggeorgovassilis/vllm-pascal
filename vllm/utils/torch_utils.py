@@ -6,9 +6,20 @@ import os
 import random
 import threading
 import types
-from collections.abc import Callable, Collection, Sequence as ABCSequence
+from collections.abc import Callable, Collection
+from collections.abc import Sequence as ABCSequence
 from functools import lru_cache
-from typing import TYPE_CHECKING, Any, List, Optional, TypeVar, Union, get_args, get_origin, get_type_hints
+from typing import (  # noqa: UP035
+    TYPE_CHECKING,
+    Any,
+    List,
+    Optional,
+    TypeVar,
+    Union,
+    get_args,
+    get_origin,
+    get_type_hints,
+)
 
 import numpy as np
 import numpy.typing as npt
@@ -790,44 +801,60 @@ def supports_xpu_graph() -> bool:
 vllm_lib = Library("vllm", "FRAGMENT")  # noqa
 
 
+# NOTE: ``_normalize_infer_schema_annotation`` builds *runtime* typing aliases
+# consumed by ``torch.library.infer_schema`` rather than type annotations. Keep
+# the ``List``/``Optional``/``Union`` spellings and suppress the pyupgrade
+# rewrites so the exact runtime types are preserved.
 def _normalize_infer_schema_annotation(annotation: Any) -> Any:
     origin = get_origin(annotation)
 
     if origin is list:
         args = get_args(annotation)
-        return List[_normalize_infer_schema_annotation(args[0])] if args else List[Any]
+        if args:
+            return List[  # type: ignore[misc]  # noqa: UP006
+                _normalize_infer_schema_annotation(args[0])
+            ]
+        return List[Any]  # noqa: UP006
 
     if origin is tuple:
         args = get_args(annotation)
         # ``tuple[T, ...]`` is not accepted by infer_schema; map it to List[T].
         if len(args) == 2 and args[1] is Ellipsis:
-            return List[_normalize_infer_schema_annotation(args[0])]
+            return List[  # type: ignore[misc]  # noqa: UP006
+                _normalize_infer_schema_annotation(args[0])
+            ]
         if args:
             # Fixed-length tuples (``tuple[T, T]``, ``tuple[T, int]``, ...) are
             # supported natively by infer_schema and must stay tuples:
             # converting them to List changes the runtime return type of the
             # custom op to a list, which breaks callers that check/unpack a
             # tuple (e.g. moe_forward_shared -> DefaultMoERunner._reduce_output).
-            return tuple[
-                tuple(_normalize_infer_schema_annotation(arg) for arg in args)
-            ]
+            element_types = tuple(
+                _normalize_infer_schema_annotation(arg) for arg in args
+            )
+            return tuple[element_types]  # type: ignore[valid-type]
 
     if origin is ABCSequence:
         args = get_args(annotation)
         if args:
-            return List[_normalize_infer_schema_annotation(args[0])]
+            return List[  # type: ignore[misc]  # noqa: UP006
+                _normalize_infer_schema_annotation(args[0])
+            ]
 
     if origin in (Union, types.UnionType):
-        args = tuple(_normalize_infer_schema_annotation(arg) for arg in get_args(annotation))
+        args = tuple(
+            _normalize_infer_schema_annotation(arg) for arg in get_args(annotation)
+        )
         non_none = tuple(arg for arg in args if arg is not type(None))
         if len(non_none) + 1 == len(args) and len(non_none) == 1:
-            return Optional[non_none[0]]
-        return Union[args]
+            return Optional[non_none[0]]  # noqa: UP045
+        return Union[args]  # noqa: UP007
 
     return annotation
 
 
 def _normalize_op_func_annotations(op_func: Callable) -> None:
+    annotations: dict[str, Any] | None
     try:
         annotations = get_type_hints(op_func)
     except Exception:

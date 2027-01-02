@@ -22,11 +22,13 @@ if TYPE_CHECKING:
 try:
     from torch._inductor.custom_graph_pass import CustomGraphPass
 except ModuleNotFoundError:
+
     class CustomGraphPass:  # type: ignore[no-redef]
         """Compatibility shim for older PyTorch versions."""
 
         def uuid(self) -> str:
             raise NotImplementedError
+
 
 _pass_context = None
 P = ParamSpec("P")

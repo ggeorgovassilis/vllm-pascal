@@ -155,8 +155,10 @@ class CudaPlatformBase(Platform):
         capability = cls.get_device_capability()
         return capability is None or capability >= DeviceCapability(7, 0)
 
+    # NOTE: the base platform exposes this as a writable class attribute; the
+    # CUDA implementation computes it from the device capability at runtime.
     @property
-    def simple_compile_backend(self) -> str:
+    def simple_compile_backend(self) -> str:  # type: ignore[override]
         # Used for standalone torch.compile-decorated helpers. Fall back to
         # the eager backend on pre-Volta devices where inductor cannot run.
         return "inductor" if self._supports_inductor() else "eager"
