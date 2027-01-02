@@ -18,27 +18,31 @@ def _triton_mrope_forward(
     cos,
     sin,
     num_tokens,
+    q_token_stride,
+    k_token_stride,
     n_qh: tl.constexpr,
     n_kh: tl.constexpr,
     hd: tl.constexpr,
     rd: tl.constexpr,
     pad_n_qh: tl.constexpr,
     pad_n_kh: tl.constexpr,
-    pad_hd: tl.constexpr,
+    pad_rd: tl.constexpr,
     mrope_section_t: tl.constexpr,
     mrope_section_h: tl.constexpr,
     mrope_section_w: tl.constexpr,
     is_interleaved: tl.constexpr,
+    is_neox_style: tl.constexpr,
 ):
     # Adapted from
     # https://github.com/linkedin/Liger-Kernel/blob/main/src/liger_kernel/ops/qwen2vl_mrope.py
     # This version supports flatten input tensors from vllm
-    # and supports cos and sin cache with shape (3, num_tokens, head_dim // 2)
+    # and supports cos and sin cache with shape (3, num_tokens, rotary_dim // 2)
     # instead of (3, bsz, seq_len, head_dim), also supports interleaved rotary
     pid = tl.program_id(0)
-    # locate start address
-    q_ptr = q_ptr + pid * (n_qh * hd)
-    k_ptr = k_ptr + pid * (n_kh * hd)
+    # locate start address (int64: num_tokens * row_stride exceeds 2^31 for
+    # worst-case ViT forwards)
+    q_ptr = q_ptr + pid.to(tl.int64) * q_token_stride
+    k_ptr = k_ptr + pid.to(tl.int64) * k_token_stride
 
     # ####################################################################
     # get the cos(mθ_{i...d/2}) and sin(mθ_{i...d/2}) for token position
@@ -55,12 +59,17 @@ def _triton_mrope_forward(
     h_sin = t_sin + num_tokens * half_rd
     w_sin = h_sin + num_tokens * half_rd
 
-    # Updated offsets for half head_dim
-    cos_offsets = tl.arange(0, pad_hd // 2)
+    # Updated offsets for half rotary_dim
+    cos_offsets = tl.arange(0, pad_rd // 2)
     if is_interleaved:
-        h_mask = ((cos_offsets % 3) == 1) & (cos_offsets <= 3 * mrope_section_h)
-        w_mask = ((cos_offsets % 3) == 2) & (cos_offsets <= 3 * mrope_section_w)
-        t_mask = ~(h_mask | w_mask)
+        valid_mask = cos_offsets < half_rd
+        h_mask = (
+            valid_mask & ((cos_offsets % 3) == 1) & (cos_offsets <= 3 * mrope_section_h)
+        )
+        w_mask = (
+            valid_mask & ((cos_offsets % 3) == 2) & (cos_offsets <= 3 * mrope_section_w)
+        )
+        t_mask = valid_mask & ~(h_mask | w_mask)
     else:
         t_end = mrope_section_t
         h_end = t_end + mrope_section_h
@@ -79,55 +88,80 @@ def _triton_mrope_forward(
     sin_row = t_sin_row + h_sin_row + w_sin_row
 
     # ####################################################################
-    # Load the left and right half of q and k for the current
-    # program instance (i.e. for the current token) separately
+    # Load the two values in each rotary pair for the current token.
+    # NeoX pairs the first and second halves, while GPT-J pairs
+    # adjacent values.
     # ####################################################################
-    # left half of the head
-    first_half_q_offsets = (
-        tl.arange(0, pad_n_qh)[:, None] * hd + tl.arange(0, pad_hd // 2)[None, :]
-    )
-    first_half_k_offsets = (
-        tl.arange(0, pad_n_kh)[:, None] * hd + tl.arange(0, pad_hd // 2)[None, :]
-    )
-    first_q_mask = (tl.arange(0, pad_n_qh)[:, None] < n_qh) & (
-        tl.arange(0, pad_hd // 2)[None, :] < rd // 2
-    )
-    first_k_mask = (tl.arange(0, pad_n_kh)[:, None] < n_kh) & (
-        tl.arange(0, pad_hd // 2)[None, :] < rd // 2
-    )
+    if is_neox_style:
+        rotary_offsets = tl.arange(0, pad_rd // 2)
+        first_q_offsets = (
+            tl.arange(0, pad_n_qh)[:, None] * hd + rotary_offsets[None, :]
+        )
+        first_k_offsets = (
+            tl.arange(0, pad_n_kh)[:, None] * hd + rotary_offsets[None, :]
+        )
+        first_q_mask = (tl.arange(0, pad_n_qh)[:, None] < n_qh) & (
+            rotary_offsets[None, :] < rd // 2
+        )
+        first_k_mask = (tl.arange(0, pad_n_kh)[:, None] < n_kh) & (
+            rotary_offsets[None, :] < rd // 2
+        )
 
-    q_tile_1 = tl.load(q_ptr + first_half_q_offsets, mask=first_q_mask, other=0).to(
-        sin_row.dtype
-    )
-    k_tile_1 = tl.load(k_ptr + first_half_k_offsets, mask=first_k_mask, other=0).to(
-        sin_row.dtype
-    )
+        q_tile_1 = tl.load(q_ptr + first_q_offsets, mask=first_q_mask, other=0).to(
+            sin_row.dtype
+        )
+        k_tile_1 = tl.load(k_ptr + first_k_offsets, mask=first_k_mask, other=0).to(
+            sin_row.dtype
+        )
 
-    # right half of the head
-    second_half_q_offsets = first_half_q_offsets + (rd // 2)
-    second_half_k_offsets = first_half_k_offsets + (rd // 2)
-    second_q_mask = first_q_mask
-    second_k_mask = first_k_mask
+        second_q_offsets = first_q_offsets + (rd // 2)
+        second_k_offsets = first_k_offsets + (rd // 2)
+        q_tile_2 = tl.load(q_ptr + second_q_offsets, mask=first_q_mask, other=0).to(
+            sin_row.dtype
+        )
+        k_tile_2 = tl.load(k_ptr + second_k_offsets, mask=first_k_mask, other=0).to(
+            sin_row.dtype
+        )
 
-    q_tile_2 = tl.load(q_ptr + second_half_q_offsets, mask=second_q_mask, other=0).to(
-        sin_row.dtype
-    )
-    k_tile_2 = tl.load(k_ptr + second_half_k_offsets, mask=second_k_mask, other=0).to(
-        sin_row.dtype
-    )
+        new_q_tile_1 = q_tile_1 * cos_row - q_tile_2 * sin_row
+        tl.store(q_ptr + first_q_offsets, new_q_tile_1, mask=first_q_mask)
+        new_q_tile_2 = q_tile_2 * cos_row + q_tile_1 * sin_row
+        tl.store(q_ptr + second_q_offsets, new_q_tile_2, mask=first_q_mask)
 
-    # y = [x1, x2] * [cos, cos] + [-x2, x1] * [sin, sin]
-    # Since cos and sin are now half-size,
-    # we use the same cos_row and sin_row for both halves
-    new_q_tile_1 = q_tile_1 * cos_row - q_tile_2 * sin_row
-    tl.store(q_ptr + first_half_q_offsets, new_q_tile_1, mask=first_q_mask)
-    new_q_tile_2 = q_tile_2 * cos_row + q_tile_1 * sin_row
-    tl.store(q_ptr + second_half_q_offsets, new_q_tile_2, mask=second_q_mask)
+        new_k_tile_1 = k_tile_1 * cos_row - k_tile_2 * sin_row
+        tl.store(k_ptr + first_k_offsets, new_k_tile_1, mask=first_k_mask)
+        new_k_tile_2 = k_tile_2 * cos_row + k_tile_1 * sin_row
+        tl.store(k_ptr + second_k_offsets, new_k_tile_2, mask=first_k_mask)
+    else:
+        # Adjacent (GPT-J) rotary pairs. Load even and odd lanes separately and
+        # rotate the pair with the same half-size cos/sin row.
+        rotary_offsets = tl.arange(0, pad_rd // 2)
+        even_offsets = rotary_offsets * 2
+        q_offsets_1 = tl.arange(0, pad_n_qh)[:, None] * hd + even_offsets[None, :]
+        k_offsets_1 = tl.arange(0, pad_n_kh)[:, None] * hd + even_offsets[None, :]
+        q_mask = (tl.arange(0, pad_n_qh)[:, None] < n_qh) & (
+            rotary_offsets[None, :] < rd // 2
+        )
+        k_mask = (tl.arange(0, pad_n_kh)[:, None] < n_kh) & (
+            rotary_offsets[None, :] < rd // 2
+        )
+        q_offsets_2 = q_offsets_1 + 1
+        k_offsets_2 = k_offsets_1 + 1
 
-    new_k_tile_1 = k_tile_1 * cos_row - k_tile_2 * sin_row
-    tl.store(k_ptr + first_half_k_offsets, new_k_tile_1, mask=first_k_mask)
-    new_k_tile_2 = k_tile_2 * cos_row + k_tile_1 * sin_row
-    tl.store(k_ptr + second_half_k_offsets, new_k_tile_2, mask=second_k_mask)
+        q_tile_1 = tl.load(q_ptr + q_offsets_1, mask=q_mask, other=0).to(sin_row.dtype)
+        k_tile_1 = tl.load(k_ptr + k_offsets_1, mask=k_mask, other=0).to(sin_row.dtype)
+        q_tile_2 = tl.load(q_ptr + q_offsets_2, mask=q_mask, other=0).to(sin_row.dtype)
+        k_tile_2 = tl.load(k_ptr + k_offsets_2, mask=k_mask, other=0).to(sin_row.dtype)
+
+        new_q_tile_1 = q_tile_1 * cos_row - q_tile_2 * sin_row
+        new_q_tile_2 = q_tile_2 * cos_row + q_tile_1 * sin_row
+        tl.store(q_ptr + q_offsets_1, new_q_tile_1, mask=q_mask)
+        tl.store(q_ptr + q_offsets_2, new_q_tile_2, mask=q_mask)
+
+        new_k_tile_1 = k_tile_1 * cos_row - k_tile_2 * sin_row
+        new_k_tile_2 = k_tile_2 * cos_row + k_tile_1 * sin_row
+        tl.store(k_ptr + k_offsets_1, new_k_tile_1, mask=k_mask)
+        tl.store(k_ptr + k_offsets_2, new_k_tile_2, mask=k_mask)
 
 
 def triton_mrope(
@@ -139,23 +173,29 @@ def triton_mrope(
     head_size: int,
     rotary_dim: int,
     mrope_interleaved: bool,
+    is_neox_style: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Qwen2VL mrope kernel.
 
     Args:
         q: [num_tokens, num_heads * head_size]
         k: [num_tokens, num_kv_heads * head_size]
-        cos: [3, num_tokens, head_size //2 ]
+        cos: [3, num_tokens, rotary_dim // 2]
             (T/H/W positions with multimodal inputs)
-        sin: [3, num_tokens, head_size //2 ]
+        sin: [3, num_tokens, rotary_dim // 2]
             (T/H/W positions with multimodal inputs)
         mrope_section: [t, h, w]
         head_size: int
+        rotary_dim: Number of leading dimensions rotary is applied to.
+        mrope_interleaved: Whether the T/H/W sections are interleaved rather
+            than concatenated.
+        is_neox_style: Whether rotary pairs use split-half (NeoX) or
+            adjacent (GPT-J) layout.
     """
     n_row, n_q_head_head_dim = q.shape
     n_q_head = n_q_head_head_dim // head_size
     n_kv_head = k.shape[1] // head_size
-    pad_hd = triton.next_power_of_2(head_size)
+    pad_rd = triton.next_power_of_2(rotary_dim)
     pad_n_q_head = triton.next_power_of_2(n_q_head)
     pad_n_kv_head = triton.next_power_of_2(n_kv_head)
 
@@ -172,17 +212,20 @@ def triton_mrope(
         cos,
         sin,
         n_row,
+        q.stride(0),
+        k.stride(0),
         n_q_head,
         n_kv_head,
         head_size,
         rotary_dim,
         pad_n_q_head,
         pad_n_kv_head,
-        pad_hd,
+        pad_rd,
         mrope_section[0],
         mrope_section[1],
         mrope_section[2],
         mrope_interleaved,
+        is_neox_style,
     )
     return q, k
 
@@ -211,8 +254,9 @@ class MRotaryEmbedding(RotaryEmbeddingBase):
         dtype: torch.dtype,
         mrope_section: list[int] | None = None,
         mrope_interleaved: bool = False,
-        # YaRN parameters.
         *,
+        positions_factor: int = 4,
+        # YaRN parameters.
         scaling_factor: float | None = None,
         extrapolation_factor: float = 1,
         attn_factor: float = 1,
@@ -234,8 +278,9 @@ class MRotaryEmbedding(RotaryEmbeddingBase):
 
         # In Qwen2.5-VL, the maximum index value is related to the duration of
         # the input video. We enlarge max_position_embeddings to 4 times to get
-        # a larger the cos and sin cache.
-        self.cache_max_position_num = max_position_embeddings * 4
+        # a larger the cos and sin cache by default. Models whose positions
+        # never exceed the token count pass `positions_factor=1`.
+        self.cache_max_position_num = max_position_embeddings * positions_factor
         super().__init__(
             head_size,
             rotary_dim,
@@ -349,6 +394,7 @@ class MRotaryEmbedding(RotaryEmbeddingBase):
                 self.head_size,
                 self.rotary_dim,
                 self.mrope_interleaved,
+                self.is_neox_style,
             )
 
             return q.reshape(query_shape), k.reshape(key_shape)

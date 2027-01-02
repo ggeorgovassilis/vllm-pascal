@@ -863,13 +863,21 @@ class Qwen3NextGatedDeltaNet(nn.Module, MambaBase):
 
 
 class Qwen3NextAttention(nn.Module):
+    # Upstream fuses the gated split + QK-RMSNorm + RoPE + gate copy in a Triton
+    # kernel on CUDA/XPU. The fork does not ship that kernel, so the eager path
+    # always runs here. The attribute is kept for subclass compatibility (e.g.
+    # the Qwen4 QSA attention) and is read nowhere in this class.
+    use_fused_qk_norm_rope_gate = False
+
     def __init__(
         self,
         config: Qwen3NextConfig,
         model_config: ModelConfig | None = None,
         cache_config: CacheConfig | None = None,
         quant_config: QuantizationConfig | None = None,
+        reduce_results: bool = True,
         prefix: str = "",
+        mrope_positions_factor: int = 4,
     ) -> None:
         super().__init__()
         self.config = config
@@ -911,6 +919,7 @@ class Qwen3NextAttention(nn.Module):
             self.total_num_heads * self.head_dim,
             config.hidden_size,
             bias=False,
+            reduce_results=reduce_results,
             quant_config=quant_config,
             prefix=f"{prefix}.o_proj",
         )
@@ -920,6 +929,7 @@ class Qwen3NextAttention(nn.Module):
             max_position=config.max_position_embeddings,
             rope_parameters=config.rope_parameters,
             dual_chunk_attention_config=self.dual_chunk_attention_config,
+            mrope_positions_factor=mrope_positions_factor,
         )
 
         self.attn = Attention(
@@ -941,14 +951,16 @@ class Qwen3NextAttention(nn.Module):
         self.q_norm = Qwen3NextRMSNorm(self.head_dim, eps=config.rms_norm_eps)
         self.k_norm = Qwen3NextRMSNorm(self.head_dim, eps=config.rms_norm_eps)
 
-    def forward(
+    def _project_qkv_gate(
         self,
+        qkv: torch.Tensor,
         positions: torch.Tensor,
-        output: torch.Tensor,
-        hidden_states: torch.Tensor,
-    ):
-        qkv, _ = self.qkv_proj(hidden_states)
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
+        """Return post-norm, post-RoPE (q, k, v) and the pre-sigmoid gate.
 
+        Splits the packed qkv projection, applies the QK RMSNorms and the
+        rotary embedding. `gate` is `None` when output gating is disabled.
+        """
         if self.attn_output_gate:
             q_gate, k, v = qkv.split(
                 [self.q_size * 2, self.kv_size, self.kv_size], dim=-1
@@ -960,6 +972,7 @@ class Qwen3NextAttention(nn.Module):
             gate = gate.reshape(*orig_shape, -1)
         else:
             q, k, v = qkv.split([self.q_size, self.kv_size, self.kv_size], dim=-1)
+            gate = None
 
         q = self.q_norm(q.view(-1, self.num_heads, self.head_dim)).view(
             -1, self.num_heads * self.head_dim
@@ -969,12 +982,21 @@ class Qwen3NextAttention(nn.Module):
         )
 
         q, k = self.rotary_emb(positions, q, k)
+        return q, k, v, gate
+
+    def forward(
+        self,
+        positions: torch.Tensor,
+        output: torch.Tensor,
+        hidden_states: torch.Tensor,
+    ):
+        qkv, _ = self.qkv_proj(hidden_states)
+        q, k, v, gate = self._project_qkv_gate(qkv, positions)
 
         attn_output = self.attn(q, k, v)
 
-        if self.attn_output_gate:
-            gate = torch.sigmoid(gate)
-            attn_output = attn_output * gate
+        if gate is not None:
+            attn_output = attn_output * torch.sigmoid(gate)
 
         output[:], _ = self.o_proj(attn_output)
 
