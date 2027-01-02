@@ -68,6 +68,12 @@ variable "COMMIT" {
   default = ""
 }
 
+# Release version stamped into the vllm wheel by setuptools-scm (passed to the
+# application targets via _common). Empty keeps the git-derived local version.
+variable "SETUPTOOLS_SCM_PRETEND_VERSION" {
+  default = ""
+}
+
 # Groups
 
 group "default" {
@@ -125,13 +131,14 @@ target "_common" {
   dockerfile = "docker/Dockerfile.pascal"
   context    = "."
   args = {
-    MAX_JOBS             = MAX_JOBS
-    NVCC_THREADS         = NVCC_THREADS
-    TORCH_CUDA_ARCH_LIST = TORCH_CUDA_ARCH_LIST
-    BUILD_BASE_IMAGE     = "${IMAGE_REGISTRY}/vllm-pascal-build-base:${BASE_TAG}"
-    RUNTIME_BASE_IMAGE   = "${IMAGE_REGISTRY}/vllm-pascal-runtime-base:${BASE_TAG}"
-    CCACHE_CACHE_ID      = CCACHE_CACHE_ID
-    DEPS_CACHE_ID        = DEPS_CACHE_ID
+    MAX_JOBS                       = MAX_JOBS
+    NVCC_THREADS                   = NVCC_THREADS
+    TORCH_CUDA_ARCH_LIST           = TORCH_CUDA_ARCH_LIST
+    BUILD_BASE_IMAGE               = "${IMAGE_REGISTRY}/vllm-pascal-build-base:${BASE_TAG}"
+    RUNTIME_BASE_IMAGE             = "${IMAGE_REGISTRY}/vllm-pascal-runtime-base:${BASE_TAG}"
+    CCACHE_CACHE_ID                = CCACHE_CACHE_ID
+    DEPS_CACHE_ID                  = DEPS_CACHE_ID
+    SETUPTOOLS_SCM_PRETEND_VERSION = SETUPTOOLS_SCM_PRETEND_VERSION
   }
 }
 

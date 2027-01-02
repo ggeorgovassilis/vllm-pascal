@@ -1,0 +1,629 @@
+name: Release
+
+on:
+  push:
+    tags:
+      # GitHub tag filters are glob patterns, not regexes. This broad filter
+      # catches candidate release tags (including malformed ones such as v1.2
+      # or v1.2.3-pascal.1); the `validate` job enforces the strict SemVer
+      # pattern vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-rc.N and fails clearly.
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to validate/publish (e.g. v0.1.0 or v0.1.0-rc.1)'
+        required: true
+        type: string
+      dry_run:
+        description: 'Validate, build and smoke-test without pushing images or creating/editing a release'
+        required: false
+        default: false
+        type: boolean
+      draft:
+        description: 'Create or update the GitHub Release as a draft'
+        required: false
+        default: false
+        type: boolean
+
+permissions: {}
+
+jobs:
+  validate:
+    name: Validate release tag
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      base_tag: ${{ steps.meta.outputs.base_tag }}
+      native_key: ${{ steps.meta.outputs.native_key }}
+      sha: ${{ steps.meta.outputs.sha }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+      previous_tag: ${{ steps.meta.outputs.previous_tag }}
+      dry_run: ${{ steps.meta.outputs.dry_run }}
+      draft: ${{ steps.meta.outputs.draft }}
+      image_tags: ${{ steps.meta.outputs.image_tags }}
+    steps:
+      - name: Resolve and validate tag syntax
+        id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            tag="$INPUT_TAG"
+          else
+            if [ "$REF_TYPE" != "tag" ]; then
+              echo "::error::Release workflow must be triggered by a v* tag push or workflow_dispatch."
+              exit 1
+            fi
+            tag="$REF_NAME"
+          fi
+
+          # Strict SemVer 2.0 tag that maps cleanly to PEP 440 via setuptools-scm:
+          # vX.Y.Z -> X.Y.Z and vX.Y.Z-rc.N -> X.Y.ZrcN.
+          tag_re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.(0|[1-9][0-9]*))?$'
+          if [[ ! "$tag" =~ $tag_re ]]; then
+            echo "::error::Invalid release tag '${tag}'. Expected vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-rc.N (SemVer 2.0, PEP 440 compatible; examples: v0.1.0, v0.1.0-rc.1)."
+            exit 1
+          fi
+
+          case "${INPUT_DRY_RUN:-false}" in
+            true|True|TRUE) dry_run=true ;;
+            *) dry_run=false ;;
+          esac
+          case "${INPUT_DRAFT:-false}" in
+            true|True|TRUE) draft=true ;;
+            *) draft=false ;;
+          esac
+          if [ "$EVENT_NAME" != "workflow_dispatch" ]; then
+            dry_run=false
+            draft=false
+          fi
+
+          {
+            echo "tag=$tag"
+            echo "checkout_ref=refs/tags/$tag"
+            echo "dry_run=$dry_run"
+            echo "draft=$draft"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Checkout tagged release commit with full history and tags
+        id: checkout
+        continue-on-error: true
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          ref: ${{ steps.resolve.outputs.checkout_ref }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Verify tag, ancestry and compute release metadata
+        id: meta
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+          CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
+          DRY_RUN: ${{ steps.resolve.outputs.dry_run }}
+          DRAFT: ${{ steps.resolve.outputs.draft }}
+        run: |
+          set -euo pipefail
+          if [ "$CHECKOUT_OUTCOME" != "success" ]; then
+            echo "::error::Release tag '${TAG}' does not exist in ${GITHUB_REPOSITORY} or could not be checked out as refs/tags/${TAG}. Push the annotated tag first, or check the workflow_dispatch 'tag' input."
+            exit 1
+          fi
+
+          tag_type="$(git cat-file -t "refs/tags/$TAG" 2>/dev/null || true)"
+          if [ "$tag_type" != "tag" ]; then
+            echo "::error::Release tag '${TAG}' must be an annotated tag (git cat-file -t returned '${tag_type:-missing}'). Create it with: git tag -a ${TAG} -m 'Release ${TAG}'"
+            exit 1
+          fi
+
+          sha="$(git rev-list -n 1 "refs/tags/$TAG")"
+          short_sha="${sha:0:7}"
+
+          git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
+          if ! git merge-base --is-ancestor "$sha" "refs/remotes/origin/main"; then
+            echo "::error::Release tag '${TAG}' points to ${sha}, which is not an ancestor of origin/main. Merge the commit into main (and validate on sm_61) before tagging."
+            exit 1
+          fi
+
+          python3 docker/scripts/base_images.py check
+          base_tag="$(python3 docker/scripts/base_images.py tag)"
+          native_key="$(python3 docker/scripts/precompiled_wheel.py key)"
+          meta="$(python3 .github/scripts/release_version.py parse-tag "$TAG" "$short_sha")"
+          previous_tag="$(python3 .github/scripts/release_version.py previous-tag "$TAG" "$sha")"
+
+          {
+            echo "tag=$TAG"
+            echo "version=$(jq -r '.version' <<<"$meta")"
+            echo "is_prerelease=$(jq -r '.is_prerelease' <<<"$meta")"
+            echo "base_tag=$base_tag"
+            echo "native_key=$native_key"
+            echo "sha=$sha"
+            echo "short_sha=$short_sha"
+            echo "previous_tag=$previous_tag"
+            echo "dry_run=$DRY_RUN"
+            echo "draft=$DRAFT"
+            echo "image_tags<<EOF"
+            jq -r '.image_tags[]' <<<"$meta"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+  ensure-bases:
+    name: Ensure base images exist in GHCR
+    needs: validate
+    runs-on: ${{ vars.PASCAL_RELEASE_RUNNER || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Free disk space (GitHub-hosted runners only)
+        if: runner.environment == 'github-hosted'
+        run: |
+          set -euo pipefail
+          sudo rm -rf \
+            /usr/local/lib/android \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost \
+            /usr/local/share/rust \
+            /usr/share/swift \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/go \
+            /opt/hostedtoolcache/Ruby \
+            /opt/hostedtoolcache/PyPy
+          sudo apt-get clean
+          df -h /
+
+      - name: Checkout tagged release commit
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          ref: refs/tags/${{ needs.validate.outputs.tag }}
+          fetch-depth: 1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Ensure pinned base images exist in GHCR
+        env:
+          BASE_TAG: ${{ needs.validate.outputs.base_tag }}
+          COMMIT: ${{ needs.validate.outputs.sha }}
+          IMAGE_REGISTRY: ghcr.io/ggeorgovassilis
+          DRY_RUN: ${{ needs.validate.outputs.dry_run }}
+        run: |
+          set -euo pipefail
+          build_ref="ghcr.io/ggeorgovassilis/vllm-pascal-build-base:${BASE_TAG}"
+          runtime_ref="ghcr.io/ggeorgovassilis/vllm-pascal-runtime-base:${BASE_TAG}"
+
+          need_build=false
+          need_runtime=false
+          if ! docker buildx imagetools inspect "$build_ref" >/dev/null 2>&1; then
+            need_build=true
+          fi
+          if ! docker buildx imagetools inspect "$runtime_ref" >/dev/null 2>&1; then
+            need_runtime=true
+          fi
+
+          if [ "$need_build" = false ] && [ "$need_runtime" = false ]; then
+            echo "Base images already present in GHCR for base tag ${BASE_TAG}; skipping build."
+            exit 0
+          fi
+
+          if [ "$DRY_RUN" = "true" ]; then
+            missing=()
+            if [ "$need_build" = true ]; then
+              missing+=("$build_ref")
+            fi
+            if [ "$need_runtime" = true ]; then
+              missing+=("$runtime_ref")
+            fi
+            echo "::error::Dry run requested, but required base image(s) are missing from GHCR: ${missing[*]}. Dry runs do not build or push cache images; publish them first (for example run this workflow for the release tag without dry_run, or run: python3 docker/scripts/base_images.py build --push), then re-run the dry run."
+            exit 1
+          fi
+
+          export BASE_TAG IMAGE_REGISTRY COMMIT
+          targets=()
+          if [ "$need_build" = true ]; then
+            targets+=(pascal-build-base-push)
+          fi
+          if [ "$need_runtime" = true ]; then
+            targets+=(pascal-runtime-base-push)
+          fi
+          for target in "${targets[@]}"; do
+            echo "Building and pushing ${target} (BASE_TAG=${BASE_TAG})"
+            docker buildx bake -f docker/docker-bake.hcl "$target"
+          done
+
+  ensure-extension:
+    name: Ensure precompiled extension exists in GHCR
+    needs: [validate, ensure-bases]
+    runs-on: ${{ vars.PASCAL_RELEASE_RUNNER || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Free disk space (GitHub-hosted runners only)
+        if: runner.environment == 'github-hosted'
+        run: |
+          set -euo pipefail
+          sudo rm -rf \
+            /usr/local/lib/android \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost \
+            /usr/local/share/rust \
+            /usr/share/swift \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/go \
+            /opt/hostedtoolcache/Ruby \
+            /opt/hostedtoolcache/PyPy
+          sudo apt-get clean
+          df -h /
+
+      - name: Checkout tagged release commit
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          ref: refs/tags/${{ needs.validate.outputs.tag }}
+          fetch-depth: 1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Ensure precompiled extension image exists
+        env:
+          NATIVE_KEY: ${{ needs.validate.outputs.native_key }}
+          DRY_RUN: ${{ needs.validate.outputs.dry_run }}
+        run: |
+          set -euo pipefail
+          extension_ref="ghcr.io/ggeorgovassilis/vllm-pascal-extension:${NATIVE_KEY}"
+          if docker buildx imagetools inspect "$extension_ref" >/dev/null 2>&1; then
+            echo "Precompiled extension image already present in GHCR: ${extension_ref}; skipping build."
+            exit 0
+          fi
+
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "::error::Dry run requested, but the required precompiled extension image is missing from GHCR: ${extension_ref}. Dry runs do not build or push cache images; publish it first (for example run this workflow for the release tag without dry_run, or run: python3 docker/scripts/precompiled_wheel.py build --pull-bases && python3 docker/scripts/precompiled_wheel.py publish), then re-run the dry run."
+            exit 1
+          fi
+
+          echo "Building and publishing precompiled extension image: ${extension_ref}"
+          python3 docker/scripts/precompiled_wheel.py build --pull-bases
+          python3 docker/scripts/precompiled_wheel.py publish
+
+  build-and-push-release:
+    name: Build, smoke-test and push release image
+    needs: [validate, ensure-bases, ensure-extension]
+    runs-on: ${{ vars.PASCAL_RELEASE_RUNNER || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    outputs:
+      digest: ${{ steps.build-push.outputs.digest }}
+      smoke_version: ${{ steps.smoke.outputs.version }}
+    steps:
+      - name: Free disk space (GitHub-hosted runners only)
+        if: runner.environment == 'github-hosted'
+        run: |
+          set -euo pipefail
+          sudo rm -rf \
+            /usr/local/lib/android \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost \
+            /usr/local/share/rust \
+            /usr/share/swift \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/go \
+            /opt/hostedtoolcache/Ruby \
+            /opt/hostedtoolcache/PyPy
+          sudo apt-get clean
+          df -h /
+
+      - name: Checkout tagged release commit
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          ref: refs/tags/${{ needs.validate.outputs.tag }}
+          fetch-depth: 1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Prepare build metadata
+        id: prep
+        run: |
+          set -euo pipefail
+          created="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "created=$created" >> "$GITHUB_OUTPUT"
+          echo "local_tag=vllm-pascal:release-smoke-${GITHUB_RUN_ID}" >> "$GITHUB_OUTPUT"
+
+      - name: Docker metadata (tags and OCI labels)
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/ggeorgovassilis/vllm-pascal
+          flavor: |
+            latest=false
+          tags: ${{ needs.validate.outputs.image_tags }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/ggeorgovassilis/vllm-pascal
+            org.opencontainers.image.version=${{ needs.validate.outputs.tag }}
+            org.opencontainers.image.revision=${{ needs.validate.outputs.sha }}
+            org.opencontainers.image.created=${{ steps.prep.outputs.created }}
+            org.opencontainers.image.description=vLLM V1 for NVIDIA Pascal (sm_61)
+            org.opencontainers.image.title=vLLM (Pascal sm_61)
+            org.opencontainers.image.vendor=vLLM Pascal fork
+            org.opencontainers.image.licenses=Apache-2.0
+
+      - name: Build runtime image locally
+        id: build-local
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile.pascal
+          target: runtime-precompiled
+          platforms: linux/amd64
+          push: false
+          load: true
+          provenance: false
+          tags: ${{ steps.prep.outputs.local_tag }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            BUILD_BASE_IMAGE=ghcr.io/ggeorgovassilis/vllm-pascal-build-base:${{ needs.validate.outputs.base_tag }}
+            RUNTIME_BASE_IMAGE=ghcr.io/ggeorgovassilis/vllm-pascal-runtime-base:${{ needs.validate.outputs.base_tag }}
+            PRECOMPILED_EXTENSION_IMAGE=ghcr.io/ggeorgovassilis/vllm-pascal-extension:${{ needs.validate.outputs.native_key }}
+            PRECOMPILED_WHEEL_KEY=${{ needs.validate.outputs.native_key }}
+            SETUPTOOLS_SCM_PRETEND_VERSION=${{ needs.validate.outputs.version }}
+            TORCH_CUDA_ARCH_LIST=6.1+PTX
+
+      - name: Smoke test local runtime image (no GPU)
+        id: smoke
+        env:
+          LOCAL_TAG: ${{ steps.prep.outputs.local_tag }}
+          EXPECTED_VERSION: ${{ needs.validate.outputs.version }}
+          TAG: ${{ needs.validate.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if ! actual="$(docker run --rm "$LOCAL_TAG" /opt/venv/bin/python -c 'import vllm; print(vllm.__version__)')"; then
+            echo "::error::Smoke check failed to run the container or import vllm for ${TAG}."
+            exit 1
+          fi
+          echo "vllm.__version__: ${actual} (expected ${EXPECTED_VERSION})"
+          if [ "$actual" != "$EXPECTED_VERSION" ]; then
+            echo "::error::Smoke check failed for ${TAG}: vllm.__version__ is '${actual}', expected '${EXPECTED_VERSION}'."
+            exit 1
+          fi
+          echo "version=$actual" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push release image
+        id: build-push
+        if: needs.validate.outputs.dry_run != 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile.pascal
+          target: runtime-precompiled
+          platforms: linux/amd64
+          push: true
+          provenance: mode=min
+          sbom: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            BUILD_BASE_IMAGE=ghcr.io/ggeorgovassilis/vllm-pascal-build-base:${{ needs.validate.outputs.base_tag }}
+            RUNTIME_BASE_IMAGE=ghcr.io/ggeorgovassilis/vllm-pascal-runtime-base:${{ needs.validate.outputs.base_tag }}
+            PRECOMPILED_EXTENSION_IMAGE=ghcr.io/ggeorgovassilis/vllm-pascal-extension:${{ needs.validate.outputs.native_key }}
+            PRECOMPILED_WHEEL_KEY=${{ needs.validate.outputs.native_key }}
+            SETUPTOOLS_SCM_PRETEND_VERSION=${{ needs.validate.outputs.version }}
+            TORCH_CUDA_ARCH_LIST=6.1+PTX
+
+      - name: Write release image summary
+        env:
+          TAG: ${{ needs.validate.outputs.tag }}
+          IMAGE_TAGS: ${{ needs.validate.outputs.image_tags }}
+          SMOKE_VERSION: ${{ steps.smoke.outputs.version }}
+          EXPECTED_VERSION: ${{ needs.validate.outputs.version }}
+          DIGEST: ${{ steps.build-push.outputs.digest }}
+          DRY_RUN: ${{ needs.validate.outputs.dry_run }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Release image: \`${TAG}\`"
+            echo
+            echo "- Smoke check: \`vllm.__version__=${SMOKE_VERSION}\` (expected \`${EXPECTED_VERSION}\`) — OK"
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "- Push: skipped (dry run)"
+              echo "- Planned tags (not pushed):"
+            else
+              echo "- Digest: \`${DIGEST}\`"
+              echo "- Published tags:"
+            fi
+            while IFS= read -r image_tag; do
+              if [ -n "$image_tag" ]; then
+                echo "  - \`ghcr.io/ggeorgovassilis/vllm-pascal:${image_tag}\`"
+              fi
+            done <<< "$IMAGE_TAGS"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  create-release:
+    name: Create GitHub Release
+    needs: [validate, build-and-push-release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: read
+      models: read
+      pull-requests: read
+    steps:
+      - name: Checkout tagged release commit with full history and tags
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          ref: refs/tags/${{ needs.validate.outputs.tag }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Collect closed issues and merged pull requests
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if ! gh issue list --repo "$REPO" --state closed --limit 500 \
+              --json number,title,url,closedAt > closed-issues.json; then
+            echo "::warning::Failed to list closed issues; continuing with an empty list."
+            : > closed-issues.json
+          fi
+          if ! gh pr list --repo "$REPO" --state merged --limit 500 \
+              --json number,title,body,url,mergedAt > merged-prs.json; then
+            echo "::warning::Failed to list merged pull requests; continuing with an empty list."
+            : > merged-prs.json
+          fi
+
+      - name: Generate structured release notes via GitHub API
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.validate.outputs.tag }}
+          PREVIOUS_TAG: ${{ needs.validate.outputs.previous_tag }}
+        run: |
+          set -euo pipefail
+          api_args=("repos/${REPO}/releases/generate-notes" -f "tag_name=${TAG}")
+          if [ -n "$PREVIOUS_TAG" ]; then
+            api_args+=(-f "previous_tag_name=${PREVIOUS_TAG}")
+          fi
+          if response="$(gh api -X POST "${api_args[@]}" 2>/dev/null)"; then
+            jq -r '.body // ""' <<<"$response" > generated-notes.md
+          else
+            echo "::warning::GitHub release-notes generation failed; continuing without categorized generated notes."
+            : > generated-notes.md
+          fi
+
+      - name: Compute previous tag commit date
+        id: previous_tag
+        env:
+          PREVIOUS_TAG: ${{ needs.validate.outputs.previous_tag }}
+        run: |
+          set -euo pipefail
+          previous_tag_date=""
+          if [ -n "$PREVIOUS_TAG" ]; then
+            previous_tag_date="$(git log -1 --format=%cI "$PREVIOUS_TAG")"
+          fi
+          echo "previous_tag_date=$previous_tag_date" >> "$GITHUB_OUTPUT"
+
+      - name: Collect commits since previous tag
+        env:
+          TAG: ${{ needs.validate.outputs.tag }}
+          PREVIOUS_TAG: ${{ needs.validate.outputs.previous_tag }}
+        run: |
+          set -euo pipefail
+          if [ -n "$PREVIOUS_TAG" ]; then
+            git log -z --reverse --no-merges --format='%H%x1f%s%x1f%b' \
+              "${PREVIOUS_TAG}..${TAG}" > commits.psv
+          else
+            # Initial release: list the most recent 200 non-merge commits in order.
+            git log -z --reverse --no-merges --max-count=200 \
+              --format='%H%x1f%s%x1f%b' "${TAG}" > commits.psv
+          fi
+
+      - name: Assemble release notes
+        env:
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+          COMMIT_SHA: ${{ needs.validate.outputs.sha }}
+          SHORT_SHA: ${{ needs.validate.outputs.short_sha }}
+          BASE_TAG: ${{ needs.validate.outputs.base_tag }}
+          NATIVE_KEY: ${{ needs.validate.outputs.native_key }}
+          PREVIOUS_TAG: ${{ needs.validate.outputs.previous_tag }}
+          IMAGE_TAGS: ${{ needs.validate.outputs.image_tags }}
+          IMAGE_DIGEST: ${{ needs.build-and-push-release.outputs.digest }}
+          DRY_RUN: ${{ needs.validate.outputs.dry_run }}
+          REPO: ${{ github.repository }}
+          SERVER_URL: ${{ github.server_url }}
+          GENERATED_NOTES_FILE: generated-notes.md
+          CLOSED_ISSUES_FILE: closed-issues.json
+          MERGED_PRS_FILE: merged-prs.json
+          PREVIOUS_TAG_DATE: ${{ steps.previous_tag.outputs.previous_tag_date }}
+          COMMITS_FILE: commits.psv
+          AI_SUMMARY_ENDPOINT: ${{ vars.AI_SUMMARY_ENDPOINT || 'https://models.github.ai/inference/chat/completions' }}
+          AI_SUMMARY_MODEL: ${{ vars.AI_SUMMARY_MODEL || 'openai/gpt-4o-mini' }}
+          AI_SUMMARY_TOKEN: ${{ secrets.AI_SUMMARY_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/generate_release_notes.py --output release-notes.md
+
+      - name: Write dry-run release notes to step summary
+        if: needs.validate.outputs.dry_run == 'true'
+        env:
+          TAG: ${{ needs.validate.outputs.tag }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Dry run: release notes for \`${TAG}\`"
+            echo
+            cat release-notes.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish GitHub Release
+        if: needs.validate.outputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.validate.outputs.tag }}
+          DRAFT: ${{ needs.validate.outputs.draft }}
+          IS_PRERELEASE: ${{ needs.validate.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+          release_flags=()
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            release_flags+=(--prerelease)
+          fi
+          if [ "$DRAFT" = "true" ]; then
+            release_flags+=(--draft)
+          fi
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            edit_flags=(--title "$TAG" --notes-file release-notes.md)
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              edit_flags+=(--prerelease=true)
+            else
+              edit_flags+=(--prerelease=false)
+            fi
+            if [ "$DRAFT" = "true" ]; then
+              edit_flags+=(--draft=true)
+            else
+              edit_flags+=(--draft=false)
+            fi
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" "${edit_flags[@]}"
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "$TAG" --notes-file release-notes.md "${release_flags[@]}"
+          fi

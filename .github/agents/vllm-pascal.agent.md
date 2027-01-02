@@ -131,5 +131,5 @@ docker build -f docker/Dockerfile.pascal --target test -t vllm-pascal:5-sm61-tes
   - `tests/v1/attention/test_pascal_long_context_attention.py`
   - `tests/platforms/test_pascal_compile_backend.py`
   - `tests/v1/logits_processors/test_no_repeat_ngram.py`
-- **No git tags** exist in this clone (`git describe --tags` fails; set `VLLM_VERSION_OVERRIDE` or `SETUPTOOLS_SCM_PRETEND_VERSION` if needed).
+- **No release tags** exist in a fresh clone until tagged (`git describe --tags` fails); release tags are annotated SemVer `vX.Y.Z` / `vX.Y.Z-rc.N` created on merged `main` commits via `.github/workflows/release.yml` (see [docker/README.md](../../docker/README.md#release-tagging-procedure)). Fetch tags (`git fetch --tags`) or set `VLLM_VERSION_OVERRIDE` / `SETUPTOOLS_SCM_PRETEND_VERSION` if needed.
 - **Pre-commit / lint (inside container):** `pre-commit run -a`.
