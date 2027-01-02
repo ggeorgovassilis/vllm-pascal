@@ -1,0 +1,43 @@
+# Configuration for GitHub's automatically generated release notes.
+# Docs: https://docs.github.com/en/repositories/releasing-projects-on-github/automatically-generated-release-notes
+#
+# Topic labels used by the release workflow (create them in the repository and
+# apply them to PRs/issues; unlabeled changes fall through to "Other Changes"):
+#   attention, kernels -> Pascal Attention & Kernels
+#   quantization, offloading -> Quantization & Offloading
+#   models, recipes -> Model Support & Recipes
+#   bug -> Bug Fixes
+#   docker, build, ci -> Docker, Build & CI
+#   documentation -> Documentation
+#   ignore-for-release -> excluded from the release notes
+changelog:
+  exclude:
+    labels:
+      - ignore-for-release
+  categories:
+    - title: "Pascal Attention & Kernels"
+      labels:
+        - attention
+        - kernels
+    - title: "Quantization & Offloading"
+      labels:
+        - quantization
+        - offloading
+    - title: "Model Support & Recipes"
+      labels:
+        - models
+        - recipes
+    - title: "Bug Fixes"
+      labels:
+        - bug
+    - title: "Docker, Build & CI"
+      labels:
+        - docker
+        - build
+        - ci
+    - title: "Documentation"
+      labels:
+        - documentation
+    - title: "Other Changes"
+      labels:
+        - "*"

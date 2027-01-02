@@ -219,20 +219,27 @@ def build_artifact(
     no_cache: bool,
     ccache_cache_id: str | None = None,
     deps_cache_id: str | None = None,
+    pull_bases: bool = False,
 ) -> dict:
     base_build_ref, base_runtime_ref = base_images.image_refs(
         base_images.compute_tag(), registry
     )
-    for ref, hint in (
-        (base_build_ref, "build-base"),
-        (base_runtime_ref, "runtime-base"),
-    ):
-        if not docker_image_exists(ref):
-            raise SystemExit(
-                f"base image {ref} is not available locally; build bases first:\n"
-                f"  python3 docker/scripts/base_images.py build\n"
-                f"(missing stage: {hint})"
-            )
+    if pull_bases:
+        print(
+            "Base-image local check skipped (--pull-bases); BuildKit will pull "
+            "missing base images from the registry."
+        )
+    else:
+        for ref, hint in (
+            (base_build_ref, "build-base"),
+            (base_runtime_ref, "runtime-base"),
+        ):
+            if not docker_image_exists(ref):
+                raise SystemExit(
+                    f"base image {ref} is not available locally; build bases first:\n"
+                    f"  python3 docker/scripts/base_images.py build\n"
+                    f"(missing stage: {hint})"
+                )
 
     arch = base_images.read_arg_default(APP_DOCKERFILE, "TORCH_CUDA_ARCH_LIST")
     output_dir = Path(tempfile.mkdtemp(prefix="vllm-pascal-prewheel-"))
@@ -366,6 +373,12 @@ def main() -> int:
         help="build: BuildKit FetchContent deps mount id to reuse (default: Dockerfile default)",
     )
     parser.add_argument(
+        "--pull-bases",
+        action="store_true",
+        help="build: allow BuildKit to pull missing base images from the registry "
+        "instead of requiring them to exist locally",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="publish: print the push command without executing it",
@@ -405,6 +418,7 @@ def main() -> int:
             args.no_cache,
             ccache_cache_id=args.ccache_cache_id,
             deps_cache_id=args.deps_cache_id,
+            pull_bases=args.pull_bases,
         )
         return 0
 

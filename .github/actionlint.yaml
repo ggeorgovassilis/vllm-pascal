@@ -1,0 +1,9 @@
+# actionlint configuration.
+#
+# actionlint v1.7.7 (pinned in .pre-commit-config.yaml) predates GitHub's
+# `models` permission scope, which the release workflow needs for the GitHub
+# Models AI release-note summary. Ignore only that check for that workflow.
+paths:
+  .github/workflows/release.yml:
+    ignore:
+      - 'unknown permission scope "models"'

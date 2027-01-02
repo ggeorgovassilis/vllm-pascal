@@ -73,6 +73,10 @@ ARG TORCHAUDIO_VERSION=2.10.0
 ARG TORCH_CUDA_ARCH_LIST=6.1+PTX
 ARG MAX_JOBS=16
 ARG NVCC_THREADS=1
+# Release version stamped into the vllm wheel by setuptools-scm (used by the
+# wheel stages below). Empty keeps the default git-derived version for local
+# builds; setuptools-scm ignores an empty SETUPTOOLS_SCM_PRETEND_VERSION.
+ARG SETUPTOOLS_SCM_PRETEND_VERSION=""
 
 #################### NATIVE EXTENSION BUILD ####################
 # Inherits the pinned build base (CUDA devel, gcc-12, ccache, venv, torch and
@@ -140,6 +144,7 @@ COPY --from=csrc-build /tmp/csrc-dist/ /
 FROM ${BUILD_BASE_IMAGE} AS wheel
 
 ARG TORCH_CUDA_ARCH_LIST
+ARG SETUPTOOLS_SCM_PRETEND_VERSION
 
 ENV CC=/usr/bin/gcc-12 \
     CXX=/usr/bin/g++-12 \
@@ -147,7 +152,8 @@ ENV CC=/usr/bin/gcc-12 \
     VLLM_TARGET_DEVICE=cuda \
     TORCH_CUDA_ARCH_LIST=${TORCH_CUDA_ARCH_LIST} \
     VLLM_DOCKER_BUILD_CONTEXT=1 \
-    VLLM_SKIP_PRECOMPILED_VERSION_SUFFIX=1
+    VLLM_SKIP_PRECOMPILED_VERSION_SUFFIX=1 \
+    SETUPTOOLS_SCM_PRETEND_VERSION=${SETUPTOOLS_SCM_PRETEND_VERSION}
 
 WORKDIR /workspace/vllm-pascal
 
@@ -172,6 +178,7 @@ FROM ${BUILD_BASE_IMAGE} AS wheel-precompiled
 
 ARG TORCH_CUDA_ARCH_LIST
 ARG PRECOMPILED_WHEEL_KEY=""
+ARG SETUPTOOLS_SCM_PRETEND_VERSION
 
 ENV CC=/usr/bin/gcc-12 \
     CXX=/usr/bin/g++-12 \
@@ -179,7 +186,8 @@ ENV CC=/usr/bin/gcc-12 \
     VLLM_TARGET_DEVICE=cuda \
     TORCH_CUDA_ARCH_LIST=${TORCH_CUDA_ARCH_LIST} \
     VLLM_DOCKER_BUILD_CONTEXT=1 \
-    VLLM_SKIP_PRECOMPILED_VERSION_SUFFIX=1
+    VLLM_SKIP_PRECOMPILED_VERSION_SUFFIX=1 \
+    SETUPTOOLS_SCM_PRETEND_VERSION=${SETUPTOOLS_SCM_PRETEND_VERSION}
 
 WORKDIR /workspace/vllm-pascal
 
