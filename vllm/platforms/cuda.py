@@ -649,6 +649,11 @@ class CudaPlatformBase(Platform):
     def use_custom_op_collectives(cls) -> bool:
         return True
 
+    @classmethod
+    @cache
+    def is_arch_support_pdl(cls) -> bool:
+        return cls.has_device_capability(90)
+
 
 # NVML utils
 # Note that NVML is not affected by `CUDA_VISIBLE_DEVICES`,

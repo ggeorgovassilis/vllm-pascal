@@ -3,11 +3,34 @@
 """Utils for model executor."""
 
 import copy
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 import torch
 
 from vllm.utils.torch_utils import is_torch_equal_or_newer
+
+_weights_pre_processed: ContextVar[bool] = ContextVar(
+    "weights_pre_processed", default=False
+)
+
+
+@contextmanager
+def weights_already_processed():
+    """Mark that weights are already in post-processed (runtime) format, so
+    `process_weights_after_loading` skips tensor transforms (used by the
+    weight cache IPC loader).
+    """
+    token = _weights_pre_processed.set(True)
+    try:
+        yield
+    finally:
+        _weights_pre_processed.reset(token)
+
+
+def is_weights_pre_processed() -> bool:
+    return _weights_pre_processed.get()
 
 
 def set_weight_attrs(
@@ -42,6 +65,31 @@ def set_weight_attrs(
         if current_platform.use_sync_weight_loader() and key == "weight_loader":
             value = current_platform.make_synced_weight_loader(value)
         setattr(weight, key, value)
+
+
+# 1-byte dtypes whose bytes are the value (raw bytes, MX scales, packed FP4)
+_BYTE_CONTAINERS = frozenset(
+    {torch.uint8, torch.int8, torch.float8_e8m0fnu, torch.float4_e2m1fn_x2}
+)
+
+
+def copy_weight_(dst: torch.Tensor, src: torch.Tensor) -> torch.Tensor:
+    """`dst.copy_(src)` for weight loaders.
+
+    Model-specific weight loaders should call this instead of `.copy_()` when
+    copying a checkpoint tensor to the device. This fork is discrete-GPU only
+    (there is no integrated-GPU page-fault pre-touch path), so it is a plain
+    `copy_`, except that a copy between two byte containers (`uint8`, `int8`,
+    `float8_e8m0fnu`, `float4_e2m1fn_x2`) keeps the bytes, where `copy_` would
+    convert E8M0 scales by value. Float8 value formats still convert by value.
+    """
+    if (
+        src.dtype != dst.dtype
+        and src.dtype in _BYTE_CONTAINERS
+        and dst.dtype in _BYTE_CONTAINERS
+    ):
+        src = src.view(dst.dtype)
+    return dst.copy_(src)
 
 
 def replace_parameter(

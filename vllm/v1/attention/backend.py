@@ -333,6 +333,11 @@ class CommonAttentionMetadata:
     dcp_local_seq_lens_cpu: torch.Tensor | None = None
     """Sequence lengths of the local rank in decode context parallelism world"""
 
+    mamba_prefill_checkpoints: dict[int, tuple[int, int]] | None = None
+    """Sparse `row_idx -> (checkpoint_offset, checkpoint_block_id)` map for
+    this KV cache group, planned by the scheduler. `None` when no row exports
+    a checkpoint."""
+
     # WARNING: Deprecated fields. Will be removed in a future release (v0.15.0)
     _seq_lens_cpu: torch.Tensor | None = None
     _num_computed_tokens_cpu: torch.Tensor | None = None
