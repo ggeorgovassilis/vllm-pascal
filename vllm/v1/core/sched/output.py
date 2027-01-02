@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
+from array import array
 from dataclasses import dataclass
 from functools import cached_property
 from typing import TYPE_CHECKING
@@ -34,7 +35,8 @@ class NewRequestData:
     mm_features: list[MultiModalFeatureSpec]
     sampling_params: SamplingParams | None
     pooling_params: PoolingParams | None
-    block_ids: tuple[list[int], ...]
+    # One int32 array per KV cache group.
+    packed_block_ids: "tuple[array[int], ...]"
     num_computed_tokens: int
     lora_request: LoRARequest | None
     prompt_embeds: "torch.Tensor | None" = None
@@ -46,7 +48,7 @@ class NewRequestData:
     def from_request(
         cls,
         request: Request,
-        block_ids: tuple[list[int], ...],
+        packed_block_ids: "tuple[array[int], ...]",
         prefill_token_ids: list[int] | None = None,
     ) -> "NewRequestData":
         return cls(
@@ -55,12 +57,26 @@ class NewRequestData:
             mm_features=request.mm_features,
             sampling_params=request.sampling_params,
             pooling_params=request.pooling_params,
-            block_ids=block_ids,
+            packed_block_ids=packed_block_ids,
             num_computed_tokens=request.num_computed_tokens,
             lora_request=request.lora_request,
             prompt_embeds=request.prompt_embeds,
             prefill_token_ids=prefill_token_ids,
         )
+
+    @property
+    def block_ids(self) -> tuple[list[int], ...]:
+        """Read-only view of `packed_block_ids` as lists, converted on first access."""
+        return self._block_id_lists
+
+    @cached_property
+    def _block_id_lists(self) -> tuple[list[int], ...]:
+        return tuple(list(group) for group in self.packed_block_ids)
+
+    def __getstate__(self) -> dict:
+        state = self.__dict__.copy()
+        state.pop("_block_id_lists", None)
+        return state
 
     def __repr__(self) -> str:
         prompt_embeds_shape = (
@@ -73,7 +89,7 @@ class NewRequestData:
             f"prefill_token_ids={self.prefill_token_ids},"
             f"mm_features={self.mm_features},"
             f"sampling_params={self.sampling_params},"
-            f"block_ids={self.block_ids},"
+            f"packed_block_ids={self.packed_block_ids},"
             f"num_computed_tokens={self.num_computed_tokens},"
             f"lora_request={self.lora_request},"
             f"prompt_embeds_shape={prompt_embeds_shape}"
@@ -98,7 +114,7 @@ class NewRequestData:
             f"prefill_token_ids_len={prefill_token_ids_len},"
             f"mm_features={self.mm_features},"
             f"sampling_params={self.sampling_params},"
-            f"block_ids={self.block_ids},"
+            f"packed_block_ids={self.packed_block_ids},"
             f"num_computed_tokens={self.num_computed_tokens},"
             f"lora_request={self.lora_request},"
             f"prompt_embeds_shape={prompt_embeds_shape}"

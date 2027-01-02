@@ -115,6 +115,13 @@ def test_contexted_kv_attention(
     device: str,
     op: Callable,
     block_size: int = 32,
+    max_query_len: int = 1024,
+    min_ctx_len: int = 16,
+    max_ctx_len: int = 1024,
+    num_seqs: int = 10,
+    cache_fill: float = 0.0,
+    kv_range: float = 1e-3,
+    min_cache_blocks: int = 0,
 ) -> None:
     if "fp8" in kv_cache_dtype and not current_platform.has_device_capability(89):
         pytest.skip(
@@ -137,16 +144,16 @@ def test_contexted_kv_attention(
     # see also similar issue: https://github.com/Dao-AILab/flash-attention/issues/523
     torch.cuda.set_device(device)
 
-    MAX_SEQ_LEN = 1024
-    MAX_CTX_LEN = 1024
-    BS = 10
-    cache_size = 640
-    max_block_per_request = 64
+    MAX_SEQ_LEN = max_query_len
+    MAX_CTX_LEN = max_ctx_len
+    BS = num_seqs
+    max_block_per_request = (MAX_SEQ_LEN + MAX_CTX_LEN + block_size - 1) // block_size
+    cache_size = max(BS * max_block_per_request, min_cache_blocks)
     query_lens = [random.randint(16, MAX_SEQ_LEN) for _ in range(BS)]
     # ensure one sequence in batch is a decode
     query_lens[-1] = 1
 
-    ctx_lens = [random.randint(16, MAX_CTX_LEN) for _ in range(BS)]
+    ctx_lens = [random.randint(min_ctx_len, MAX_CTX_LEN) for _ in range(BS)]
     seq_lens = [a + b for a, b in zip(query_lens, ctx_lens)]
     num_kv_heads = num_heads // num_queries_per_kv
 
@@ -156,18 +163,18 @@ def test_contexted_kv_attention(
     output = torch.empty(num_tokens, num_heads, head_size, dtype=dtype)
 
     kv = torch.empty(sum(seq_lens), 2, num_kv_heads, head_size, dtype=dtype)
-    kv.uniform_(-1e-3, 1e-3)
+    kv.uniform_(-kv_range, kv_range)
     key, value = kv.unbind(dim=1)
 
     if kv_cache_dtype == "auto":
         cache_dtype = dtype
     else:
         cache_dtype = STR_DTYPE_TO_TORCH_DTYPE[kv_cache_dtype]
-    k_cache = torch.zeros(
-        cache_size, block_size, num_kv_heads, head_size, dtype=cache_dtype
+    k_cache = torch.full(
+        (cache_size, block_size, num_kv_heads, head_size), cache_fill, dtype=cache_dtype
     )
-    v_cache = torch.zeros(
-        cache_size, block_size, num_kv_heads, head_size, dtype=cache_dtype
+    v_cache = torch.full(
+        (cache_size, block_size, num_kv_heads, head_size), cache_fill, dtype=cache_dtype
     )
     k = torch.zeros(sum(query_lens), num_kv_heads, head_size, dtype=dtype)
     v = torch.zeros(sum(query_lens), num_kv_heads, head_size, dtype=dtype)
@@ -317,6 +324,367 @@ def test_contexted_kv_attention(
     output_ref = output_ref.permute(1, 0, 2).contiguous()
     atol = 1e-3 if "fp8" in kv_cache_dtype else 1e-4
     torch.testing.assert_close(output, output_ref, atol=atol, rtol=0)
+
+
+@pytest.mark.parametrize("device", CUDA_DEVICES)
+@pytest.mark.parametrize("block_size", [16, 32, 48])
+@pytest.mark.parametrize(
+    "sliding_window,max_query_len,min_ctx_len,max_ctx_len,num_seqs",
+    [
+        (256, 256, 16, 1024, 4),
+        (40, 128, 16, 64, 4),
+        pytest.param(256, 256, 1214, 1214, 2, id="window-starts-at-last-key-of-tile"),
+    ],
+)
+@torch.inference_mode()
+def test_contexted_kv_attention_window_shorter_than_context(
+    device: str,
+    block_size: int,
+    sliding_window: int,
+    max_query_len: int,
+    min_ctx_len: int,
+    max_ctx_len: int,
+    num_seqs: int,
+) -> None:
+    # #63867: for a sliding window shorter than the cached context the kernel
+    # skips masked-out context tiles. The NaN cache fill makes any read of a
+    # skipped or unwritten block visible in the comparison.
+    test_contexted_kv_attention(
+        num_heads=8,
+        num_queries_per_kv=1,
+        head_size=128,
+        sliding_window=sliding_window,
+        dtype=torch.float16,
+        kv_cache_dtype="auto",
+        device=device,
+        op=context_attention_fwd,
+        block_size=block_size,
+        max_query_len=max_query_len,
+        min_ctx_len=min_ctx_len,
+        max_ctx_len=max_ctx_len,
+        num_seqs=num_seqs,
+        cache_fill=float("nan"),
+        kv_range=0.1,
+    )
+
+
+@pytest.mark.parametrize("device", CUDA_DEVICES)
+@pytest.mark.parametrize("num_heads", [4])
+@pytest.mark.parametrize("num_queries_per_kv", [1, 2])
+@pytest.mark.parametrize("head_size", [32, 128])
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize("sliding_window", [0, 64])
+@torch.inference_mode()
+def test_contexted_kv_attention_cached_kv(
+    num_heads: int,
+    num_queries_per_kv: int,
+    head_size: int,
+    dtype: torch.dtype,
+    sliding_window: int,
+    device: str,
+    block_size: int = 32,
+) -> None:
+    # #48257: exercises the KV_FROM_CACHE path of context_attention_fwd. The
+    # current chunk K/V are not passed as dense tensors (k=v=None); the whole
+    # sequence lives in the paged KV cache and is read back, as done by layers
+    # that re-attend an already cached sequence with the query only (e.g.
+    # IQuest LoopCoder's attn(q, None, None)). The result must match a dense
+    # causal SDPA reference.
+    set_random_seed(0)
+    torch.set_default_device(device)
+    torch.cuda.set_device(device)
+
+    MAX_SEQ_LEN = 256
+    MAX_CTX_LEN = 256
+    BS = 4
+    max_block_per_request = (MAX_SEQ_LEN + MAX_CTX_LEN + block_size - 1) // block_size
+    cache_size = BS * max_block_per_request
+    query_lens = [random.randint(16, MAX_SEQ_LEN) for _ in range(BS)]
+    query_lens[-1] = 1
+    ctx_lens = [random.randint(16, MAX_CTX_LEN) for _ in range(BS)]
+    seq_lens = [a + b for a, b in zip(query_lens, ctx_lens)]
+    num_kv_heads = num_heads // num_queries_per_kv
+
+    num_tokens = sum(query_lens)
+    query = torch.empty(num_tokens, num_heads, head_size, dtype=dtype)
+    query.uniform_(-1e-3, 1e-3)
+    output = torch.empty(num_tokens, num_heads, head_size, dtype=dtype)
+
+    kv = torch.empty(sum(seq_lens), 2, num_kv_heads, head_size, dtype=dtype)
+    kv.uniform_(-0.1, 0.1)
+    key, value = kv.unbind(dim=1)
+
+    k_cache = torch.zeros(cache_size, block_size, num_kv_heads, head_size, dtype=dtype)
+    v_cache = torch.zeros(cache_size, block_size, num_kv_heads, head_size, dtype=dtype)
+    values = torch.arange(0, cache_size, dtype=torch.int32)
+    values = values[torch.randperm(cache_size)]
+    block_table = values[: BS * max_block_per_request].view(BS, max_block_per_request)
+    b_seq_len = torch.tensor(seq_lens, dtype=torch.int32)
+    b_start_loc = torch.cumsum(torch.tensor([0] + query_lens), dim=0).to(torch.int32)
+    max_input_len = MAX_SEQ_LEN
+    b_seq_start_loc = torch.cumsum(torch.tensor([0] + seq_lens[:-1]), dim=0).to(
+        torch.int32
+    )
+    # Unlike the dense test, write the WHOLE sequence (context + current chunk)
+    # into the paged cache, since the current chunk is read back from the cache.
+    for i in range(BS):
+        cur = 0
+        block_id = 0
+        while cur < seq_lens[i]:
+            start_loc = b_seq_start_loc[i] + cur
+            if cur + block_size > seq_lens[i]:
+                end_loc = b_seq_start_loc[i] + seq_lens[i]
+            else:
+                end_loc = start_loc + block_size
+            start_slot = block_table[i, block_id] * block_size
+            end_slot = start_slot + end_loc - start_loc
+            k_cache.view(-1, num_kv_heads, head_size)[start_slot:end_slot].copy_(
+                key[start_loc:end_loc]
+            )
+            v_cache.view(-1, num_kv_heads, head_size)[start_slot:end_slot].copy_(
+                value[start_loc:end_loc]
+            )
+            cur += block_size
+            block_id += 1
+    # transpose to the paged cache layouts the kernel expects:
+    #   K_cache[num_blocks, num_kv_heads, head_size/8, block_size, 8]
+    #   V_cache[num_blocks, num_kv_heads, head_size, block_size]
+    k_cache = (
+        k_cache.view(-1, block_size, num_kv_heads, head_size // 8, 8)
+        .permute(0, 2, 3, 1, 4)
+        .contiguous()
+    )
+    v_cache = (
+        v_cache.view(-1, block_size, num_kv_heads, head_size)
+        .permute(0, 2, 3, 1)
+        .contiguous()
+    )
+    k_scale = v_scale = torch.tensor(1.0, dtype=torch.float32, device=device)
+
+    # Cached-K/V path: current-chunk k and v are None.
+    context_attention_fwd(
+        query,
+        None,
+        None,
+        output,
+        "auto",
+        k_cache,
+        v_cache,
+        block_table,
+        b_start_loc,
+        b_seq_len,
+        MAX_CTX_LEN,
+        max_input_len,
+        k_scale,
+        v_scale,
+        sliding_window=sliding_window,
+    )
+    torch.accelerator.synchronize()
+
+    scale = float(1.0 / (head_size**0.5))
+    query_sdpa = query.view(num_tokens, num_kv_heads, num_queries_per_kv, head_size)
+    query_sdpa = query_sdpa.permute(1, 2, 0, 3).reshape(
+        1, num_heads, num_tokens, head_size
+    )
+    key_sdpa = key[:, :, None, :].expand(
+        key.shape[0], num_kv_heads, num_queries_per_kv, key.shape[-1]
+    )
+    key_sdpa = key_sdpa.permute(1, 2, 0, 3).reshape(
+        1, num_heads, sum(seq_lens), head_size
+    )
+    value_sdpa = value[:, :, None, :].expand(
+        value.shape[0], num_kv_heads, num_queries_per_kv, value.shape[-1]
+    )
+    value_sdpa = value_sdpa.permute(1, 2, 0, 3).reshape(
+        1, num_heads, sum(seq_lens), head_size
+    )
+
+    attn_mask = create_causal_attention_mask_for_sdpa(
+        query_lens, seq_lens, sliding_window, device=device, dtype=dtype
+    )
+    output_ref = F.scaled_dot_product_attention(
+        query_sdpa,
+        key_sdpa,
+        value_sdpa,
+        attn_mask=attn_mask,
+        dropout_p=0.0,
+        scale=scale,
+    )
+    output_ref = output_ref.view(num_heads, num_tokens, head_size)
+    output_ref = output_ref.permute(1, 0, 2).contiguous()
+    torch.testing.assert_close(output, output_ref, atol=1e-4, rtol=0)
+
+
+@pytest.mark.parametrize("device", CUDA_DEVICES)
+@torch.inference_mode()
+def test_contexted_kv_attention_cached_kv_block_table_boundary(device: str) -> None:
+    # #48257: boundary guard for the KV_FROM_CACHE block-table load. With an
+    # exact-sized block table (row length == number of blocks for the sequence)
+    # and a query that ends the sequence, the last K/V tile has padded lanes
+    # whose absolute positions step past the sequence end. Those lanes must not
+    # read a block-table entry past this batch's row.
+    #
+    # seq_len is a whole number of blocks, so bn_logical for a padded lane lands
+    # exactly on num_blocks (one past the last valid row entry), and query_len
+    # is not tile-aligned so the overshoot is actually exercised. The result
+    # must still match a dense causal SDPA reference.
+    set_random_seed(0)
+    torch.set_default_device(device)
+    torch.cuda.set_device(device)
+
+    dtype = torch.float16
+    num_heads = 4
+    num_queries_per_kv = 1
+    num_kv_heads = num_heads // num_queries_per_kv
+    head_size = 32
+    block_size = 32
+    num_blocks = 4
+    seq_len = num_blocks * block_size  # 128 == exact multiple of block_size
+    query_len = 99  # < seq_len and not a multiple of the kernel tile
+
+    query = torch.empty(query_len, num_heads, head_size, dtype=dtype)
+    query.uniform_(-1e-3, 1e-3)
+    output = torch.empty(query_len, num_heads, head_size, dtype=dtype)
+
+    kv = torch.empty(seq_len, 2, num_kv_heads, head_size, dtype=dtype)
+    kv.uniform_(-0.1, 0.1)
+    key, value = kv.unbind(dim=1)
+
+    k_cache = torch.zeros(num_blocks, block_size, num_kv_heads, head_size, dtype=dtype)
+    v_cache = torch.zeros(num_blocks, block_size, num_kv_heads, head_size, dtype=dtype)
+    # Exact-sized block table: row length == num_blocks (identity mapping).
+    block_table = torch.arange(num_blocks, dtype=torch.int32).view(1, num_blocks)
+    b_seq_len = torch.tensor([seq_len], dtype=torch.int32)
+    b_start_loc = torch.tensor([0, query_len], dtype=torch.int32)
+
+    # Write the whole sequence (context + current chunk) into the paged cache.
+    for cur in range(0, seq_len, block_size):
+        block_id = cur // block_size
+        end = min(cur + block_size, seq_len)
+        start_slot = block_table[0, block_id] * block_size
+        end_slot = start_slot + (end - cur)
+        k_cache.view(-1, num_kv_heads, head_size)[start_slot:end_slot].copy_(
+            key[cur:end]
+        )
+        v_cache.view(-1, num_kv_heads, head_size)[start_slot:end_slot].copy_(
+            value[cur:end]
+        )
+
+    k_cache = (
+        k_cache.view(-1, block_size, num_kv_heads, head_size // 8, 8)
+        .permute(0, 2, 3, 1, 4)
+        .contiguous()
+    )
+    v_cache = (
+        v_cache.view(-1, block_size, num_kv_heads, head_size)
+        .permute(0, 2, 3, 1)
+        .contiguous()
+    )
+    k_scale = v_scale = torch.tensor(1.0, dtype=torch.float32, device=device)
+
+    # Cached-K/V path: current-chunk k and v are None.
+    context_attention_fwd(
+        query,
+        None,
+        None,
+        output,
+        "auto",
+        k_cache,
+        v_cache,
+        block_table,
+        b_start_loc,
+        b_seq_len,
+        seq_len,
+        query_len,
+        k_scale,
+        v_scale,
+        sliding_window=0,
+    )
+    torch.accelerator.synchronize()
+
+    scale = float(1.0 / (head_size**0.5))
+    query_sdpa = query.view(query_len, num_kv_heads, num_queries_per_kv, head_size)
+    query_sdpa = query_sdpa.permute(1, 2, 0, 3).reshape(
+        1, num_heads, query_len, head_size
+    )
+    key_sdpa = key[:, :, None, :].expand(
+        seq_len, num_kv_heads, num_queries_per_kv, head_size
+    )
+    key_sdpa = key_sdpa.permute(1, 2, 0, 3).reshape(1, num_heads, seq_len, head_size)
+    value_sdpa = value[:, :, None, :].expand(
+        seq_len, num_kv_heads, num_queries_per_kv, head_size
+    )
+    value_sdpa = value_sdpa.permute(1, 2, 0, 3).reshape(
+        1, num_heads, seq_len, head_size
+    )
+
+    attn_mask = create_causal_attention_mask_for_sdpa(
+        [query_len], [seq_len], 0, device=device, dtype=dtype
+    )
+    output_ref = F.scaled_dot_product_attention(
+        query_sdpa,
+        key_sdpa,
+        value_sdpa,
+        attn_mask=attn_mask,
+        dropout_p=0.0,
+        scale=scale,
+    )
+    output_ref = output_ref.view(num_heads, query_len, head_size)
+    output_ref = output_ref.permute(1, 0, 2).contiguous()
+    torch.testing.assert_close(output, output_ref, atol=1e-4, rtol=0)
+
+
+@pytest.mark.parametrize("device", CUDA_DEVICES)
+@torch.inference_mode()
+def test_contexted_kv_attention_cached_kv_alibi_unsupported(device: str) -> None:
+    # #48257: the cached-K/V (k=None) path is not supported together with ALiBi;
+    # the entry point must reject it up-front with a clear NotImplementedError
+    # rather than launching the kernel with an unsupported combination.
+    set_random_seed(0)
+    torch.set_default_device(device)
+    torch.cuda.set_device(device)
+
+    num_heads = 4
+    num_kv_heads = 4
+    head_size = 16
+    x = 8
+    block_size = 16
+    num_blocks = 4
+    query_len = 8
+
+    query = torch.empty(query_len, num_heads, head_size, dtype=torch.float16)
+    query.uniform_(-1e-3, 1e-3)
+    output = torch.empty_like(query)
+    k_cache = torch.zeros(
+        num_blocks, num_kv_heads, head_size // x, block_size, x, dtype=torch.float16
+    )
+    v_cache = torch.zeros(
+        num_blocks, num_kv_heads, head_size, block_size, dtype=torch.float16
+    )
+    block_table = torch.arange(num_blocks, dtype=torch.int32).view(1, num_blocks)
+    b_seq_len = torch.tensor([query_len], dtype=torch.int32)
+    b_start_loc = torch.tensor([0, query_len], dtype=torch.int32)
+    k_scale = v_scale = torch.tensor(1.0, dtype=torch.float32, device=device)
+    alibi_slopes = torch.ones(num_heads, dtype=torch.float32, device=device)
+
+    with pytest.raises(NotImplementedError):
+        context_attention_fwd(
+            query,
+            None,
+            None,
+            output,
+            "auto",
+            k_cache,
+            v_cache,
+            block_table,
+            b_start_loc,
+            b_seq_len,
+            query_len,
+            query_len,
+            k_scale,
+            v_scale,
+            alibi_slopes=alibi_slopes,
+        )
 
 
 @pytest.mark.parametrize("num_heads", NUM_HEADS)
@@ -641,32 +1009,46 @@ def test_contexted_kv_attention_alibi_f32(
     )
 
 
-@pytest.mark.parametrize("head_size", [128])
+# Hybrid mamba + full-attention models get a non-power-of-2 attention page.
+NONSTANDARD_BLOCK_SIZE_SHAPES = [
+    (8, 1, 128, 16),  # power-of-2 control page
+    (8, 1, 128, 272),  # Mamba-aligned page (Qwen3.5 / Qwen3.6 attention layers)
+    (8, 1, 128, 544),  # Qwen3-Next-80B page
+]
+
+
+@pytest.mark.parametrize(
+    "num_heads,num_queries_per_kv,head_size,block_size",
+    NONSTANDARD_BLOCK_SIZE_SHAPES,
+)
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("device", CUDA_DEVICES)
 @pytest.mark.parametrize("op", OPS)
 @torch.inference_mode()
 def test_qwen3_nonstandard_block_size(
+    num_heads: int,
+    num_queries_per_kv: int,
     head_size: int,
+    block_size: int,
     dtype: torch.dtype,
     device: str,
     op: Callable,
 ) -> None:
-    """
-    A separate test function specifically added
-    for Qwen3-Next-80B (Block Size 544).
-    """
-    if not current_platform.is_rocm():
-        pytest.skip("544 block size optimization is only for ROCm.")
-
+    # #54194: non-power-of-2 pages must match, even when a tile straddles a
+    # page boundary. Context lengths above the page size force cross-page
+    # tiles; sizes are kept small for 8 GB GPUs.
     test_contexted_kv_attention(
-        num_heads=64,
-        num_queries_per_kv=1,
+        num_heads=num_heads,
+        num_queries_per_kv=num_queries_per_kv,
         head_size=head_size,
-        block_size=544,
+        block_size=block_size,
         sliding_window=0,
         dtype=dtype,
         kv_cache_dtype="auto",
         device=device,
         op=op,
+        max_query_len=256,
+        min_ctx_len=544,
+        max_ctx_len=1024,
+        num_seqs=4,
     )

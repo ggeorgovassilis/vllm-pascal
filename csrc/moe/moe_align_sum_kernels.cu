@@ -479,6 +479,7 @@ void moe_align_block_size(torch::Tensor topk_ids, int64_t num_experts,
                           torch::Tensor experts_ids,
                           torch::Tensor num_tokens_post_pad,
                           std::optional<torch::Tensor> maybe_expert_map) {
+  TORCH_CHECK(topk_ids.is_contiguous(), "topk_ids must be contiguous");
   const cudaStream_t stream = at::cuda::getCurrentCUDAStream();
 
   int64_t padded_num_experts =

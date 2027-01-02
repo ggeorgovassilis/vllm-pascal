@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 import dataclasses
+import pickle
+from array import array
 from unittest.mock import Mock
 
 import pytest
@@ -71,6 +73,30 @@ def test_get_num_unfinished_requests():
     for i, request in enumerate(requests):
         scheduler.finish_requests(request.request_id, RequestStatus.FINISHED_STOPPED)
         assert scheduler.get_num_unfinished_requests() == len(requests) - i - 1
+
+
+def test_new_request_data_packed_block_ids():
+    """New requests' block IDs are sent to workers as int32 arrays and exposed
+    as lists through the read-only `block_ids` property."""
+    scheduler = create_scheduler(block_size=16)
+    request = create_requests(num_requests=1, num_tokens=80, block_size=16)[0]
+    scheduler.add_request(request)
+    scheduler_output = scheduler.schedule()
+
+    new_req = scheduler_output.scheduled_new_reqs[0]
+    packed = new_req.packed_block_ids
+    assert all(isinstance(group, array) for group in packed)
+    assert all(group.typecode == "i" for group in packed)
+    assert len(packed[0]) == 5
+    assert new_req.block_ids == ([*packed[0]],)
+
+    # The cached list view must not travel with the pickled scheduler output.
+    state = new_req.__getstate__()
+    assert "_block_id_lists" not in state
+    restored = pickle.loads(pickle.dumps(scheduler_output))
+    restored_new_req = restored.scheduled_new_reqs[0]
+    assert restored_new_req.packed_block_ids == packed
+    assert restored_new_req.block_ids == new_req.block_ids
 
 
 @pytest.mark.parametrize(

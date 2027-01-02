@@ -15,11 +15,12 @@ merged upstream.
 | GitHub parent | <https://github.com/uaysk/vllm-pascal> |
 | Upstream | <https://github.com/vllm-project/vllm> |
 | Fork base | `5d6aae457` — upstream vLLM through ~March 2026 |
-| HEAD (`main`) | `a220b20cf` "Merge Pascal sm_61 FLA/GDN audit, backports and Qwen3.6-35B-A3B validation (#17)" (includes `5cd0561c4` merge of #15, `e104c7d2e` "agent", #15 commits `3f3087d1e`..`ed0235847`, `451df200d` (#18) and `6a4f2cbbf` (#15) docs recording the `vllm-pascal:5-sm61` rebuild from merged main, and #17 commits `37afbfc76`..`19a7114c7`) |
+| HEAD (`main`) | `a4b07edb2` "docs: mark #17 FLA/GDN branch merged into main" (on top of the #17 merge `a220b20cf` "Merge Pascal sm_61 FLA/GDN audit, backports and Qwen3.6-35B-A3B validation (#17)", which includes `5cd0561c4` merge of #15, `e104c7d2e` "agent", #15 commits `3f3087d1e`..`ed0235847`, `451df200d` (#18) and `6a4f2cbbf` (#15) docs recording the `vllm-pascal:5-sm61` rebuild from merged main, and #17 commits `37afbfc76`..`19a7114c7`) |
 | `#2` branch | `2-sm61-256k-context` (code commits `176e0d040`, `736ba6f39`, `553ffa3f0` + docs commits starting at `45a70869f`); merged into `main` (code+docs range `176e0d040`..`45a70869f`; main tip `69c820bee`) |
 | `#18` branch | `18-pascal-offload-feasibility` (commits `9ec9e8798`..`39dd57346`, incl. Batch 1 offloader backports, adapted `#62054`, `torch_utils.py` fixes, `tools/pascal_offload_bench/`); merged into `main` (merge commit `a51c34443`) |
 | `#15` branch | `15-pascal-quantization` (commits `3f3087d1e`..`ed0235847`: code `3f3087d1e`, report `cbfb4d9b0`, docs `ed0235847`); merged into `main` (merge commit `5cd0561c4`) |
 | `#17` branch | `17-pascal-fla-gdn` (commits `37afbfc76`..`19a7114c7`: code `37afbfc76`, `368c453aa`; merge of `main` `9d40e935e` at `001d1b67f`; report/docs `1c6e47953`; test nit-fix `19a7114c7`); merged into `main` (merge commit `a220b20cf`) |
+| `#16` branch | `16-pascal-attention-swa-backports` (commits `aeb58aae7`..`HEAD`: SWA fix `aeb58aae7`, hybrid KV write-stride fix `0467eeb31`, `#75084` `819f21204`, prefix_prefill backports `bd8ae9939`, MoE backports `16af91202`, TRITON_ATTN backports `6918984dc`; merges `54805dd74`, `c67e40da7`, `05b8d7e74`, `1c8b32bc7`; report/docs commit on top of `1c8b32bc7`); **in review, not yet merged into `main`** |
 | Tags | none in this clone (`git describe --tags` fails) |
 
 Five commits by `uaysk` sit on `5d6aae457`, ending at `36e14f2c1`: `148ea5381`
@@ -63,8 +64,9 @@ The MkDocs documentation tree (`mkdocs.yaml`, `examples/`, `benchmarks/`,
 `.buildkite/`, `.gemini/`) was removed from this fork as non-runtime paths;
 `docs/` retains the README logo assets, the #18 offload feasibility report
 (`docs/pascal-offload-feasibility.md`), the #15 quantization feasibility
-report (`docs/pascal-quantization-feasibility.md`) and the #17 FLA/GDN report
-(`docs/pascal-fla-gdn-feasibility.md`).
+report (`docs/pascal-quantization-feasibility.md`), the #17 FLA/GDN report
+(`docs/pascal-fla-gdn-feasibility.md`) and the #16 attention/SWA/backports
+report (`docs/pascal-attention-swa-backports.md`).
 
 Inside `vllm/`:
 
@@ -172,18 +174,89 @@ merge of `main` at `001d1b67f`, report/docs `1c6e47953`, test nit-fix
   GPTQ-Int4 `palmfuture/Qwen3.6-35B-A3B-GPTQ-Int4` (only routed MoE experts
   int4, everything else fp16 via `--dtype half`) at TP=8 with the recipe in
   the README; tool calling, reasoning, 4.8K-token needle answers and prefix
-  caching verified. **`--attention-backend TRITON_ATTN` is required**: the
-  default `CUDA_PAGED_ATTN` decode path is broken on sm_61 for Qwen3.5-family
-  hybrid GDN models (pre-existing on `main`, exonerated #17 changes, GPTQ/MoE,
-  TP=8, prefix caching and the checkpoint; exact decode defect not isolated).
-  See [docs/pascal-fla-gdn-feasibility.md](docs/pascal-fla-gdn-feasibility.md)
+  caching verified. **`--attention-backend TRITON_ATTN` was required at the
+  time** (resolved by #16 below): the default `CUDA_PAGED_ATTN` decode path
+  was broken on sm_61 for Qwen3.5-family hybrid GDN models (pre-existing on
+  `main`, exonerated #17 changes, GPTQ/MoE, TP=8, prefix caching and the
+  checkpoint; root cause later isolated and fixed in #16: hybrid block-major
+  KV write stride). See [docs/pascal-fla-gdn-feasibility.md](docs/pascal-fla-gdn-feasibility.md)
   and the README's
   [Qwen3.6 recipe](README.md#run-qwen36-35b-a3b-on-8x-p104-100).
+
+The #16 branch `16-pascal-attention-swa-backports` (**in review, not yet
+merged into `main`**; commits `aeb58aae7` (SWA fix), `0467eeb31` (hybrid KV
+write-stride fix), `819f21204` (`#75084`), `bd8ae9939` (prefix_prefill
+backports), `16af91202` (MoE backports), `6918984dc` (TRITON_ATTN backports),
+merges `54805dd74`, `c67e40da7`, `05b8d7e74`, `1c8b32bc7`, plus report/docs
+commit) adds:
+
+- **SWA fix in `CUDA_PAGED_ATTN`** (`vllm/v1/attention/backends/cuda_paged_attn.py`):
+  removed the unreachable `_run_sdpa_sliding_window_prefill` fast path and its
+  dead `elif` (it allocated a dense `(seq_len, seq_len)` O(N²) mask).
+  Sliding-window layers now route deterministically through
+  `chunked_prefill_paged_decode`: prefill/extend → `prefix_prefill.context_attention_fwd`
+  (sm_61-tiled Triton kernel when it fits 48 KiB, else its bounded tiled
+  online-softmax torch fallback); decode → Triton 2D paged-attention kernel
+  with `SLIDING_WINDOW` (or, above 48 KiB, the bounded key-tiled torch decode
+  fallback). The custom CUDA paged-attention kernels have no SWA masking and
+  stay disabled for SWA. Window off-by-one fixed: `_paged_sliding_window()`
+  passes `window_left + 1` (the window size `w`), matching the kernels'
+  `q - k < SLIDING_WINDOW`; previously `window=1` became 0 (unmasked).
+- **Hybrid attention/Mamba KV-cache write-stride fix** (`cuda_paged_attn.py:583`):
+  hybrid models flip the attention KV cache to block-major (2× block stride);
+  `ops.reshape_and_cache` ignored tensor strides and wrote at the packed block
+  stride, so `CUDA_PAGED_ATTN` decode read wrong blocks (root cause of the #17
+  Qwen3.5-family hybrid-GDN caveat). `do_kv_cache_update` now writes via the
+  stride-aware `triton_reshape_and_cache_flash` (with the same fp8
+  `.view(self.fp8_dtype)` handling as `TritonAttentionImpl`); pure Python, no
+  native rebuild. A native stride-aware `reshape_and_cache` is a perf
+  follow-up. Both default `CUDA_PAGED_ATTN` and `TRITON_ATTN` work now;
+  validated with the default backend on Qwen3.6-35B-A3B TP=8 and
+  Qwen3.5-0.8B.
+- **Verified upstream backports** (all merged upstream, 48 KiB guard coverage
+  preserved): prefix_prefill `#54194` (page-size-independent tiling), `#63867`
+  (SWA context-tile skip), `#48257` (cached K/V `key=None == value=None`, with
+  the fork-local bounded torch fallback); TRITON_ATTN `#73874`
+  (`max_query_len=int`), `#56148` hardening subset (empty-segment/padding
+  hardening, no-clamp softmax, scratch-row guard; multi-query split-K
+  deferred), `#61646` (window-aware split-K decode segments); MoE/V1 `#67413`
+  (checkpoint-excluded routed experts unquantized under `moe_wna16`), `#57167`
+  (reject non-contiguous routing tensors; 1-line `TORCH_CHECK` in
+  `csrc/moe/moe_align_sum_kernels.cu:482`, changing the native key), `#78579`
+  (skip `num_tokens_post_padded` on naive fused_moe decode), `#75084`
+  (new-request block IDs as int32 arrays: `NewRequestData.packed_block_ids` +
+  read-only `.block_ids` list view + `__getstate__`).
+- **Skipped/deferred** (with reasons): `#69321` (ROCm/RDNA only), `#68521` (no
+  TMA/tensor-descriptor path), `#69170` (no per-token-head KV quant), `#74134`
+  (dead code on Pascal), `#75415` (MRV2-only warmup), `#76220`
+  (`deferred_frees` absent), `#66274` (needs `#64760` scalar block scales),
+  `#74693` (multimodal encoder-cache stack absent); `#56148` multi-query
+  split-K deferred.
+- **`reshape_and_cache_kernel` audit — no-op verdict**: the live Pascal kernel
+  (`csrc/cache_kernels.cu:142`) already uses one thread per 16-byte vector with
+  a vectorized key store; measured on real sm_61: decode calls 2.3–4.0 µs GPU
+  time (~32–36 µs host dispatch = generic torch overhead), prefill `T=4096`
+  374.7 µs/call (0.03–0.09 % of a 4K prefill). `#74134` targets
+  `reshape_and_cache_flash_kernel` (`csrc/cache_kernels.cu:202`), unused on
+  Pascal; the real open upstream analogue is `#61417`.
+- **Validation**: real sm_61 image `vllm-pascal:16-sm61-test`
+  (`sha256:306cfbc4...`, vllm `0.1.dev14662+g1c8b32bc7`, torch
+  `2.10.0+cu126`), rebuilt native key `sha256-3368ad19104ebada` (base
+  `sha256-39ad81479a7374f5`); hiphop merged fast suite 125 passed / 4 skipped;
+  real sm_61 attention 84 passed, `test_prefix_prefill.py` full file 89 passed
+  / 128 skipped / 0 failed, `test_triton_unified_attention.py` 384 non-fp8 +
+  42 new passed (fp8 cases fail with the explicit sm_61 guard as designed);
+  MoE/V1 tests as listed in the report; Qwen3.6-35B-A3B TP=8 with the default
+  `CUDA_PAGED_ATTN` backend (health 396 s, load 185.08 s, KV 0.87 GiB / 22,848
+  tokens, peak 6,911 MiB, needle 7641 at 1,715/3,393/4,872 tokens, tool calls
+  parse, prefix-cache hits correct, warm sky TTFT 1.392 s / decode 1.528
+  tok/s). See
+  [docs/pascal-attention-swa-backports.md](docs/pascal-attention-swa-backports.md).
 
 ## 5. Documentation index
 
 The MkDocs documentation tree (`mkdocs.yaml`) has been removed from this fork;
-`docs/` keeps the README logo assets and the #18, #15 and #17 reports. The
+`docs/` keeps the README logo assets and the #18, #15, #17 and #16 reports. The
 remaining in-repo documentation is:
 
 | Path | Covers |
@@ -192,7 +265,8 @@ remaining in-repo documentation is:
 | [docker/README.md](docker/README.md) | Supported Pascal Docker build recipe: pinned base images, precompiled extension artifact, build/publish workflow, caching/parallelism timings, optional slim test target, smoke-run notes, #2 256K long-context QA note |
 | [docs/pascal-offload-feasibility.md](docs/pascal-offload-feasibility.md) | #18 spike report: measured frankenrig baseline (PCIe Gen1 ×4 ~0.8 GB/s/GPU, UVA on sm_61, SATA storage), offloader audit and backports, resident-vs-UVA-vs-prefetch benchmark matrix and failures, storage-streaming no-go, go/no-go envelopes for #13/#19, known gaps |
 | [docs/pascal-quantization-feasibility.md](docs/pascal-quantization-feasibility.md) | #15 report: capability gates and per-scheme floors, 8 upstream software-dequant/online-requant PRs (all inert on current sm_61 paths), Qwen4 FP8 / NemoChonk MXFP4 envelopes, prototype P1–P3, #15 implementation and real sm_61 validation (§2.6) |
-| [docs/pascal-fla-gdn-feasibility.md](docs/pascal-fla-gdn-feasibility.md) | #17 report: FLA/GDN 48 KiB compile audit and guards, `#36242`/`#78248`/`#74616` backports, Qwen3.6-35B-A3B checkpoint/format analysis, canonical baseline, validated `TRITON_ATTN` serving recipe, `CUDA_PAGED_ATTN` hybrid-decode root-cause diagnosis, open items |
+| [docs/pascal-fla-gdn-feasibility.md](docs/pascal-fla-gdn-feasibility.md) | #17 report: FLA/GDN 48 KiB compile audit and guards, `#36242`/`#78248`/`#74616` backports, Qwen3.6-35B-A3B checkpoint/format analysis, canonical baseline, validated `TRITON_ATTN` serving recipe, `CUDA_PAGED_ATTN` hybrid-decode root-cause diagnosis (root cause fixed in #16), open items |
+| [docs/pascal-attention-swa-backports.md](docs/pascal-attention-swa-backports.md) | #16 report: SWA fix in `CUDA_PAGED_ATTN` (routing, window semantics, bounded fallbacks), hybrid attention/Mamba KV write-stride fix, `reshape_and_cache` audit no-op verdict, ported/skipped/deferred upstream backport table, fork-added tests, real sm_61 validation (image `vllm-pascal:16-sm61-test`, default-backend Qwen3.6-35B-A3B TP=8) and residual risks |
 
 ## 6. Build, test, lint and workflow
 
@@ -270,6 +344,18 @@ Fork-added tests:
 - `tests/kernels/fla/test_gdn_autotune_prune.py` (#17 `#74616` autotune pruning)
 - `tests/kernels/fla/test_chunk_gated_delta_rule.py` (#17 adapted `#78248` 3D-grid test)
 - `tests/model_executor/test_qwen3_gdn_ba_proj_sharding.py` (#17 `#36242` `in_proj_ba` sharding)
+- `tests/v1/attention/test_pascal_swa_attention.py` (#16 SWA routing, window semantics and bounded fallbacks)
+- `tests/v1/attention/test_pascal_hybrid_kv_cache.py` (#16 hybrid block-major KV write-stride fix)
+- `tests/models/language/generation/test_pascal_hybrid_gdn_decode.py` (#16 opt-in hybrid-GDN decode E2E; requires a real sm_61 GPU and env `VLLM_TEST_PASCAL_HYBRID_GDN_MODEL=/data/models/qwen3.5-0.8b`)
+- `tests/quantization/test_moe_wna16.py` (#16 `#67413` checkpoint-excluded routed experts)
+
+#16 also extends: `tests/v1/attention/test_pascal_long_context_attention.py`,
+`tests/kernels/attention/test_prefix_prefill.py`,
+`tests/kernels/attention/test_triton_unified_attention.py`,
+`tests/kernels/moe/{test_moe,test_moe_align_block_size,test_routing}.py`,
+`tests/v1/attention/test_chunked_local_attention.py`,
+`tests/v1/core/{test_output,test_scheduler}.py`,
+`tests/v1/worker/test_gpu_model_runner.py`.
 
 **Test-run tips (Docker test image):**
 
@@ -295,6 +381,11 @@ Fork-added tests:
 - Offline Triton compile sweeps are CPU-bound: fan out shape/config
   combinations across processes (process pool) and reuse the persistent Triton
   cache directory.
+- Running test workers on `frankenrig`: pin each worker to one GPU
+  (`docker run --gpus '"device=N"'`), run one worker per GPU across 0–7 with
+  `OMP_NUM_THREADS=1`, and share the persistent Triton cache. The host has
+  only 4 logical CPUs, so cap total concurrent workers (e.g. 4–8) and
+  coordinate GPU slices when several agents run at once.
 - Host routing: run fast static/guard tests and generic Triton kernel tests on
   `hiphop` (Ada RTX 4060; not real Pascal validation); run real sm_61 kernel
   correctness and E2E validation on `frankenrig` via SSH (see the frankenrig
@@ -421,9 +512,11 @@ environment rather than assuming a P40.
   `palmfuture/Qwen3.6-35B-A3B-GPTQ-Int4` (only routed MoE experts int4;
   everything else BF16 loaded fp16), TP=8, `--dtype half --enforce-eager
   --max-model-len 8192 --gpu-memory-utilization 0.75 --language-model-only`,
-  tool parser `qwen3_coder`, reasoning parser `qwen3`, **plus
-  `--attention-backend TRITON_ATTN`** and prefix caching
-  `--enable-prefix-caching --mamba-cache-mode align`. Exact command and
+  tool parser `qwen3_coder`, reasoning parser `qwen3`, and prefix caching
+  `--enable-prefix-caching --mamba-cache-mode align` (the default
+  `CUDA_PAGED_ATTN` backend works as of the #16 fix below; the #17
+  measurements used `--attention-backend TRITON_ATTN`, which remains a valid
+  alternative). Exact command and
   measurements: [README](README.md#run-qwen36-35b-a3b-on-8x-p104-100) and
   [docs/pascal-fla-gdn-feasibility.md](docs/pascal-fla-gdn-feasibility.md).
   - Measured on the branch test image `vllm-pascal:17-sm61-test`
@@ -433,12 +526,18 @@ environment rather than assuming a P40.
     all `7641`, tool calls parse (`finish_reason=tool_calls`), reasoning
     separated (`message.reasoning`/`message.content`), prefix-cache hits
     return correct answers.
-  - **Caveat (pre-existing on `main`)**: the default `CUDA_PAGED_ATTN` decode
-    path on sm_61 is wrong for Qwen3.5-family hybrid GDN models (tool calls
-    not parsed, wrong needle answers, token-0 loops, corrupt cached-prefix
-    reuse). Exonerated: #17 changes (canonical and branch images byte-identical
-    on 18/18 controls), GPTQ/MoE, TP=8, prefix caching/chunked prefill and the
-    checkpoint. Use `TRITON_ATTN`; the exact decode defect is a follow-up.
+  - **Caveat (pre-existing on `main`, fixed in #16)**: the default
+    `CUDA_PAGED_ATTN` decode path on sm_61 was wrong for Qwen3.5-family hybrid
+    GDN models (tool calls not parsed, wrong needle answers, token-0 loops,
+    corrupt cached-prefix reuse); exonerated #17 changes (canonical and branch
+    images byte-identical on 18/18 controls), GPTQ/MoE, TP=8, prefix
+    caching/chunked prefill and the checkpoint. Root cause isolated and fixed
+    in #16 (hybrid block-major KV write stride). Re-validated on real sm_61
+    with the default `CUDA_PAGED_ATTN` backend: Qwen3.6-35B-A3B TP=8 (health
+    396 s, load 185.08 s, KV 0.87 GiB / 22,848 tokens, peak 6,911 MiB,
+    needle 7641 at 1,715/3,393/4,872 tokens, tool calls parse, prefix-cache
+    hits correct, warm sky TTFT 1.392 s / decode 1.528 tok/s) and
+    Qwen3.5-0.8B; `TRITON_ATTN` remains a working alternative.
   - Only GPTQ-Int4 is viable on sm_61/TP=8: AWQ-MoE is rejected below CC 75
     (#15), compressed-tensors W4A16 MoE computes 0 w2 groups at TP=8
     (`64 // 128 = 0`), GGUF is unsupported, and full BF16/FP16 (~72 GB) does
@@ -447,6 +546,77 @@ environment rather than assuming a P40.
     and mount a persistent `TRITON_CACHE_DIR` (first warm-up request ~450 s);
     `--mamba-cache-mode all` is rejected (use `align`, which logs an
     "experimental" warning).
+
+**Attention, SWA and verified backports (#16):**
+
+- Branch `16-pascal-attention-swa-backports` is **in review, not yet merged
+  into `main`**; see
+  [docs/pascal-attention-swa-backports.md](docs/pascal-attention-swa-backports.md).
+- **SWA routing and window semantics**: sliding-window layers on
+  `CUDA_PAGED_ATTN` are memory-bounded and window-correct. The unreachable
+  `_run_sdpa_sliding_window_prefill` path (dense `(seq_len, seq_len)` O(N²)
+  mask) and its dead `elif` are removed; SWA layers route through
+  `chunked_prefill_paged_decode` — prefill/extend uses
+  `prefix_prefill.context_attention_fwd` (sm_61-tiled Triton kernel within
+  48 KiB, else the bounded tiled online-softmax torch fallback), decode uses
+  the Triton 2D paged-attention kernel with `SLIDING_WINDOW` (or the bounded
+  key-tiled torch fallback above 48 KiB); the custom CUDA paged-attention
+  kernels have no SWA masking and stay disabled for SWA.
+  `_paged_sliding_window()` passes `window_left + 1` (window size `w`), fixing
+  the `window=1` → 0 (unmasked) off-by-one.
+- **Hybrid attention/Mamba KV write stride**: hybrid models flip the attention
+  KV cache block-major (2× block stride); `ops.reshape_and_cache` ignored
+  tensor strides, causing the #17 hybrid-GDN decode defect.
+  `do_kv_cache_update` now writes via the stride-aware
+  `triton_reshape_and_cache_flash` (same fp8 view handling as
+  `TritonAttentionImpl`), fixing the default `CUDA_PAGED_ATTN` for
+  Qwen3.5-family hybrid GDN models on sm_61. A native stride-aware
+  `reshape_and_cache` is a perf follow-up.
+- **Backports**: ported `#54194`/`#63867`/`#48257` (prefix_prefill),
+  `#73874`/`#56148` hardening subset/`#61646` (TRITON_ATTN),
+  `#67413`/`#57167`/`#78579`/`#75084` (MoE/V1); skipped `#69321`, `#68521`,
+  `#69170`, `#74134`, `#75415`, `#76220`, `#66274`, `#74693`; `#56148`
+  multi-query split-K deferred. 48 KiB guard coverage preserved.
+- **`reshape_and_cache` audit**: no-op verdict — live kernel
+  (`csrc/cache_kernels.cu:142`) already uses one thread per 16-byte vector with
+  a vectorized key store; measured 2.3–4.0 µs GPU (~32–36 µs host dispatch)
+  per decode call and 374.7 µs/call at prefill `T=4096`; `#74134` targets the
+  dead `reshape_and_cache_flash_kernel` (`:202`), the real open analogue is
+  `#61417`.
+- **Validation**: real sm_61 image `vllm-pascal:16-sm61-test`
+  (`sha256:306cfbc4...`, vllm `0.1.dev14662+g1c8b32bc7`, torch
+  `2.10.0+cu126`), rebuilt native key `sha256-3368ad19104ebada` (csrc 1-line
+  `TORCH_CHECK` for `#57167`; base `sha256-39ad81479a7374f5`); hiphop fast
+  suite 125 passed / 4 skipped; real sm_61 attention 84 passed,
+  `test_prefix_prefill.py` 89 passed / 128 skipped / 0 failed,
+  `test_triton_unified_attention.py` 384 non-fp8 + 42 new passed (fp8 cases
+  fail with the explicit sm_61 guard as designed); MoE/V1
+  `test_moe_align_block_size_rejects_noncontiguous_topk_ids` 1 passed (rebuilt
+  extension), moe 9 passed, routing reject 1 passed, `test_moe_wna16.py` +
+  gating 47 passed, `test_output.py` 4 passed, `test_scheduler.py` 92 passed /
+  1 skipped (PP=2 needs 2 GPUs; passed with 2), prefix-caching subset
+  49 passed, `test_gpu_model_runner.py` 22 passed / 2 failed pre-existing
+  FlashInfer-hardcoded (fail identically on base); hybrid GDN opt-in E2E
+  1 passed in 195.72 s (fixed logprob error ≤0.0005 vs pre-fix 4.23 and
+  0.21–1.65); Qwen3.6-35B-A3B TP=8 with the default `CUDA_PAGED_ATTN` backend
+  (health 396 s, load 185.08 s, KV 0.87 GiB / 22,848 tokens, peak 6,911 MiB,
+  needle 7641, tool calls parse, prefix-cache hits correct, warm sky
+  TTFT 1.392 s / decode 1.528 tok/s).
+- **Qwen2.5 SWA caveat**: `Qwen/Qwen2.5-0.5B-Instruct`'s HF config has
+  `use_sliding_window: false` (so `sliding_window=None`); the SWA path was
+  exercised E2E via `hf_overrides={"sliding_window": 512, "use_sliding_window":
+  true}` (all 1,032 `chunked_prefill_paged_decode` and 192
+  `context_attention_fwd` calls got `sliding_window=512`, Triton 2D decode
+  `SLIDING_WINDOW=512`, 0 torch decode fallbacks, token ids identical to
+  `TRITON_ATTN` on all 4 prompts).
+- **Residuals**: `rocm_attn.py` inherits the same sliding-window off-by-one
+  and may share a latent stride issue for pow2 blocks on ROCm (out of scope);
+  ALiBi+SWA prefill on Pascal remains a pre-existing limitation
+  (`_fwd_kernel_alibi` ignores `sliding_window`; the Pascal ALiBi fallback
+  passes 0); `#56148` multi-query split-K deferred; `#48257` LoopCoder E2E not
+  run; greedy thinking-mode Qwen3.6 tool call hit `max_tokens=400` (length
+  anomaly, not correctness); optional native stride-aware
+  `reshape_and_cache` perf follow-up.
 
 **Build/run gotchas:**
 

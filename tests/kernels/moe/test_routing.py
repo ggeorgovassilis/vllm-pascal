@@ -253,6 +253,24 @@ def baseline_custom_llama4(
     return router_scores.to(torch.float32), router_indices.to(torch.int32)
 
 
+def test_select_experts_rejects_noncontiguous_custom_routing() -> None:
+    """A custom routing function returning column slices of one packed tensor
+    would otherwise reach every MoE backend with the wrong row stride."""
+
+    def packed_routing(hidden_states, gating_output, topk, renormalize):
+        return gating_output[:, :topk], gating_output[:, topk:].to(torch.int32)
+
+    router = create_fused_moe_router(
+        top_k=1,
+        global_num_experts=4,
+        custom_routing_function=packed_routing,
+    )
+    routing = torch.tensor([[0.5, 3.0], [0.25, 1.0]], device="cuda")
+
+    with pytest.raises(ValueError, match="non-contiguous"):
+        router.select_experts(torch.empty((2, 8), device="cuda"), routing)
+
+
 @pytest.mark.parametrize("m,k", MK_S)
 @pytest.mark.parametrize("top_k", TOP_KS)
 @pytest.mark.parametrize("global_num_experts", NUM_EXPERTS)

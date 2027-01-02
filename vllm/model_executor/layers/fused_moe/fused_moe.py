@@ -415,10 +415,10 @@ def fused_moe_kernel(
     # `a_ptrs` is a block of [BLOCK_SIZE_M, BLOCK_SIZE_K] pointers
     # `b_ptrs` is a block of [BLOCK_SIZE_K, BLOCK_SIZE_N] pointers
     offs = tl.arange(0, BLOCK_SIZE_M).to(tl.int64)
-    num_tokens_post_padded = tl.load(num_tokens_post_padded_ptr)
-    if pid_m * BLOCK_SIZE_M >= num_tokens_post_padded:
-        return
     if not naive_block_assignment:
+        num_tokens_post_padded = tl.load(num_tokens_post_padded_ptr)
+        if pid_m * BLOCK_SIZE_M >= num_tokens_post_padded:
+            return
         offs_token_id = pid_m * BLOCK_SIZE_M + offs
         offs_token = tl.load(sorted_token_ids_ptr + offs_token_id)
     else:
@@ -734,7 +734,7 @@ def invoke_fused_moe_triton_kernel(
     topk_weights: torch.Tensor | None,
     sorted_token_ids: torch.Tensor | None,
     expert_ids: torch.Tensor,
-    num_tokens_post_padded: torch.Tensor,
+    num_tokens_post_padded: torch.Tensor | None,
     mul_routed_weight: bool,
     top_k: int,
     config: dict[str, Any],
@@ -748,7 +748,8 @@ def invoke_fused_moe_triton_kernel(
     B_bias: torch.Tensor | None = None,
 ):
     assert topk_weights is not None or not mul_routed_weight
-    assert topk_weights is None or topk_weights.stride(1) == 1
+    if topk_weights is not None and not topk_weights.is_contiguous():
+        raise ValueError("topk_weights must be contiguous")
     assert sorted_token_ids is None or sorted_token_ids.stride(0) == 1
 
     if use_fp8_w8a8 or use_int8_w8a8:
@@ -846,7 +847,7 @@ def dispatch_fused_moe_kernel(
     topk_weights: torch.Tensor | None,
     sorted_token_ids: torch.Tensor | None,
     expert_ids: torch.Tensor,
-    num_tokens_post_padded: torch.Tensor,
+    num_tokens_post_padded: torch.Tensor | None,
     mul_routed_weight: bool,
     top_k: int,
     config: dict[str, Any],
@@ -860,7 +861,8 @@ def dispatch_fused_moe_kernel(
     B_bias: torch.Tensor | None = None,
 ) -> None:
     assert topk_weights is not None or not mul_routed_weight
-    assert topk_weights is None or topk_weights.stride(1) == 1
+    if topk_weights is not None and not topk_weights.is_contiguous():
+        raise ValueError("topk_weights must be contiguous")
     assert sorted_token_ids is None or sorted_token_ids.stride(0) == 1
 
     M = A.size(0)
@@ -1860,12 +1862,8 @@ def fused_experts_impl(
                 ignore_invalid_experts=True,
             )
         else:
-            max_num_tokens_padded = topk_ids.numel() * config["BLOCK_SIZE_M"]
             expert_ids = curr_topk_ids.view(-1)
-            num_tokens_post_padded = torch.empty(
-                (1), dtype=torch.int32, device=topk_ids.device
-            )
-            num_tokens_post_padded.fill_(max_num_tokens_padded)
+            num_tokens_post_padded = None
             sorted_token_ids = None
 
         dispatch_fused_moe_kernel(
