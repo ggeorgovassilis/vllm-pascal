@@ -380,7 +380,6 @@ jobs:
           tags: ${{ steps.prep.outputs.local_tag }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
-            BUILD_BASE_IMAGE=ghcr.io/ggeorgovassilis/vllm-pascal-build-base:${{ needs.validate.outputs.base_tag }}
             RUNTIME_BASE_IMAGE=ghcr.io/ggeorgovassilis/vllm-pascal-runtime-base:${{ needs.validate.outputs.base_tag }}
             PRECOMPILED_EXTENSION_IMAGE=ghcr.io/ggeorgovassilis/vllm-pascal-extension:${{ needs.validate.outputs.native_key }}
             PRECOMPILED_WHEEL_KEY=${{ needs.validate.outputs.native_key }}
@@ -406,6 +405,76 @@ jobs:
           fi
           echo "version=$actual" >> "$GITHUB_OUTPUT"
 
+          # Third-party notices check (lightweight, no new dependencies): the
+          # image bundles NVIDIA CUDA base/runtime libraries and PyTorch cu126
+          # NVIDIA wheels; their copyright/EULA/license files and wheel
+          # .dist-info license metadata must remain present.
+          if ! docker run --rm -i -e TAG="$TAG" "$LOCAL_TAG" /bin/bash -s <<'CHECK'
+          set -euo pipefail
+          shopt -s nullglob
+          sp=/opt/venv/lib/python3.12/site-packages
+          missing=()
+
+          # NVIDIA CUDA Debian package copyright/EULA files (nvidia/cuda base).
+          cuda_copyrights=(/usr/share/doc/cuda-*/copyright)
+          if [ "${#cuda_copyrights[@]}" -eq 0 ]; then
+            missing+=("/usr/share/doc/cuda-*/copyright (NVIDIA CUDA package copyright/EULA)")
+          fi
+          for f in "${cuda_copyrights[@]}"; do
+            if [ ! -s "$f" ]; then
+              missing+=("$f (empty)")
+            fi
+          done
+
+          # PyTorch wheel license metadata.
+          torch_dirs=("$sp"/torch-*.dist-info)
+          if [ "${#torch_dirs[@]}" -eq 0 ]; then
+            missing+=("$sp/torch-*.dist-info (PyTorch wheel metadata)")
+          fi
+          for d in "${torch_dirs[@]}"; do
+            for f in "$d/licenses/LICENSE" "$d/licenses/NOTICE"; do
+              if [ ! -s "$f" ]; then
+                missing+=("$f")
+              fi
+            done
+            for entry in LICENSE NOTICE; do
+              if ! grep -q "^License-File: ${entry}$" "$d/METADATA"; then
+                missing+=("$d/METADATA License-File: ${entry}")
+              fi
+            done
+          done
+
+          # NVIDIA pip-wheel license files (License.txt and/or licenses/).
+          nvidia_dirs=("$sp"/nvidia_*_cu12-*.dist-info)
+          if [ "${#nvidia_dirs[@]}" -eq 0 ]; then
+            missing+=("$sp/nvidia_*_cu12-*.dist-info (NVIDIA pip wheels)")
+          fi
+          nvidia_license_files=0
+          for d in "${nvidia_dirs[@]}"; do
+            for f in "$d"/License.txt "$d"/licenses/*; do
+              if [ -f "$f" ] && [ -s "$f" ]; then
+                nvidia_license_files=$((nvidia_license_files + 1))
+              fi
+            done
+          done
+          if [ "${#nvidia_dirs[@]}" -gt 0 ] && [ "$nvidia_license_files" -eq 0 ]; then
+            missing+=("$sp/nvidia_*_cu12-*.dist-info license files (License.txt / licenses/)")
+          fi
+
+          if [ "${#missing[@]}" -ne 0 ]; then
+            echo "::error::Third-party notices check failed for ${TAG}: missing or empty license/notice metadata:"
+            for m in "${missing[@]}"; do
+              echo "::error::  ${m}"
+            done
+            exit 1
+          fi
+          echo "Third-party notices check OK for ${TAG}: ${#cuda_copyrights[@]} NVIDIA CUDA copyright file(s), ${#torch_dirs[@]} PyTorch dist-info license set(s), ${#nvidia_dirs[@]} NVIDIA pip-wheel dist-info(s) with ${nvidia_license_files} license file(s)."
+          CHECK
+          then
+            echo "::error::Smoke check failed for ${TAG}: third-party notices check did not pass."
+            exit 1
+          fi
+
       - name: Build and push release image
         id: build-push
         if: needs.validate.outputs.dry_run != 'true'
@@ -421,7 +490,6 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
-            BUILD_BASE_IMAGE=ghcr.io/ggeorgovassilis/vllm-pascal-build-base:${{ needs.validate.outputs.base_tag }}
             RUNTIME_BASE_IMAGE=ghcr.io/ggeorgovassilis/vllm-pascal-runtime-base:${{ needs.validate.outputs.base_tag }}
             PRECOMPILED_EXTENSION_IMAGE=ghcr.io/ggeorgovassilis/vllm-pascal-extension:${{ needs.validate.outputs.native_key }}
             PRECOMPILED_WHEEL_KEY=${{ needs.validate.outputs.native_key }}

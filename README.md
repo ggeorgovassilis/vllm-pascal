@@ -43,11 +43,21 @@ Pull the floating release image:
 docker pull ghcr.io/ggeorgovassilis/vllm-pascal:latest
 ```
 
-> **GHCR access:** a newly published GHCR package may be private until its
-> visibility is changed to public in the GitHub package settings. If
-> `docker pull ghcr.io/ggeorgovassilis/vllm-pascal:...` fails with an
-> authorisation error, authenticate with `docker login ghcr.io` (or make the
-> package public).
+> **GHCR access:** the release image
+> (`ghcr.io/ggeorgovassilis/vllm-pascal`) and the precompiled extension
+> artifact (`ghcr.io/ggeorgovassilis/vllm-pascal-extension`) are public and
+> pull anonymously. The two cache base packages
+> (`vllm-pascal-build-base` and `vllm-pascal-runtime-base`) are private to the
+> repository: GitHub Actions pulls them with `GITHUB_TOKEN`, while local
+> builders should `docker login ghcr.io` before pulling them, or build them
+> locally from the public upstream `nvidia/cuda` images with
+> `python3 docker/scripts/base_images.py build` (no registry access needed). See
+> [GHCR package visibility](docker/README.md#ghcr-package-visibility).
+
+The published image bundles NVIDIA CUDA and PyTorch (`cu126`) third-party
+components whose notices and license metadata are preserved in the image;
+vLLM-Pascal itself is Apache-2.0. See
+[Licensing and third-party notices](docker/README.md#licensing-and-third-party-notices).
 
 Release images are built and published by the [release workflow](docker/README.md#release-workflow); see [GitHub Releases](https://github.com/ggeorgovassilis/vllm-pascal/releases) for the tags that already exist. For reproducible deployments, pin an immutable release tag such as `ghcr.io/ggeorgovassilis/vllm-pascal:vX.Y.Z` (for example `:v0.1.0` once that release exists) or the `@sha256:...` digest recorded in the release notes. Release candidates use `vX.Y.Z-rc.N` and never move `latest`; see [Published release images (GHCR)](docker/README.md#published-release-images-ghcr) for the full tag scheme (`vX.Y.Z-sm61`, floating `vX.Y`, `sm61`, `sha-<short>`).
 
