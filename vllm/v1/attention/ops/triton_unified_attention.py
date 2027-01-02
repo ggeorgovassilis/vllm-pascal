@@ -909,10 +909,7 @@ def _get_tile_size(
     # next_power_of_2(num_queries_per_kv)), which increases shared memory in
     # the same way, so use TILE_SIZE=16 for BLOCK_M > 16 as well.
     head_size_padded = triton.next_power_of_2(head_size)
-    if (
-        current_platform.is_cuda()
-        and not current_platform.has_device_capability(80)
-    ):
+    if current_platform.is_cuda() and not current_platform.has_device_capability(80):
         if head_size_padded > 256:
             raise NotImplementedError(
                 "TRITON_ATTN unified_attention on pre-Ampere CUDA devices "

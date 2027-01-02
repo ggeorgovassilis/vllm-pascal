@@ -1068,12 +1068,42 @@ class SupportsRealtime(Protocol):
     Override in subclasses based on the model's expected output length."""
 
     @classmethod
-    async def buffer_realtime_audio(
+    def buffer_realtime_audio(
         cls,
         audio_stream: AsyncGenerator[np.ndarray, None],
         input_stream: asyncio.Queue[list[int]],
         model_config: ModelConfig,
     ) -> AsyncGenerator[PromptType, None]: ...
+
+    @classmethod
+    def get_speech_to_text_config(
+        cls, model_config: ModelConfig, task_type: str
+    ) -> SpeechToTextConfig: ...
+
+    @classmethod
+    def post_process_output(cls, text: str) -> str: ...
+
+
+class SupportsRealtimeCumulative(SupportsRealtime, Protocol):
+    """Interface for realtime models that decode accumulated audio cumulatively."""
+
+    @classmethod
+    def build_realtime_prompt(
+        cls,
+        *,
+        audio: np.ndarray,
+        prefix_text: str,
+        model_config: ModelConfig,
+    ) -> PromptType: ...
+
+    @classmethod
+    def trim_realtime_prefix(
+        cls,
+        *,
+        raw_text: str,
+        rollback_tokens: int,
+        model_config: ModelConfig,
+    ) -> str: ...
 
 
 @overload

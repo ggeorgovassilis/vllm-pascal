@@ -29,6 +29,7 @@ Use the condensed reference below as your working baseline; only inspect deep fi
 vLLM is a high-throughput LLM/VLM/audio serving engine built around **PagedAttention** (non-contiguous paged KV-cache blocks), **continuous batching**, **chunked prefill**, and **prefix caching**, exposing an OpenAI-compatible HTTP/WebSocket API (`vllm serve`) and Python `LLM` API.
 
 ### V1 Engine Request Flow (this fork is V1-only)
+
 1. **Entrypoints (`vllm/entrypoints/`)**: CLI (`vllm serve`, `vllm bench`), OpenAI server (chat, completions, realtime audio, speech-to-text), tool/reasoning parsers (`vllm/tool_parsers/`, `vllm/reasoning/`).
 2. **Scheduler & KV Cache (`vllm/v1/core/`, `vllm/v1/kv_cache_interface.py`)**: Continuous batching, chunked prefill, automatic prefix caching, block pool allocation.
 3. **Model Runner (`vllm/v1/worker/`)**:
@@ -53,16 +54,16 @@ Never violate these invariants when writing or backporting code:
 
 - **48 KiB shared-memory ceiling per block** for Triton kernels (vs. 99–227 KiB on Ampere/Hopper/Blackwell). Drop `loop_unroll_factor`, cap tile sizes / `num_stages`, use `num_warps=8` on `sm_61` tiled `prefix_prefill` to avoid register spills/local-memory OOM, and guard fp16 with fp32 accumulation/output below CC 8.0.
 - **No Tensor Cores, no native BF16, no FP8, no native FP4:**
-  - Always serve BF16 checkpoints with `--dtype half` (FP16).
-  - Reject FP8 KV cache and FP8/FP4 Tensor-Core kernels on `CC < 8.9`.
-  - No FlashAttention, FlashInfer, FlashMLA, QuTLASS, Marlin (`sm_75+`), or Humming kernels.
+    - Always serve BF16 checkpoints with `--dtype half` (FP16).
+    - Reject FP8 KV cache and FP8/FP4 Tensor-Core kernels on `CC < 8.9`.
+    - No FlashAttention, FlashInfer, FlashMLA, QuTLASS, Marlin (`sm_75+`), or Humming kernels.
 - **Pre-Volta `eager` compile backend:** `CudaPlatformBase._supports_inductor()` returns `False` for `CC < 7.0` (uses `eager` instead of `inductor`, avoiding `GPUTooOldForTriton` on TP > 1). Keep `--enforce-eager` in validated recipes.
 - **RAM Offloading & Storage Streaming Realities (#18):**
-  - On `frankenrig` (PCIe Gen1 ×4, ~0.81 GB/s/GPU, ~5.0 GB/s aggregate pinned), RAM offloading is a **capacity feature, not a speed feature** (~1.1–1.2 s/GiB/token at TP=1, ~0.15–0.25 s/GiB total at TP=8 pinned).
-  - **UVA works on `sm_61`** (`UnifiedAddressing=1`). Selective UVA MoE expert offload is the only tolerable MoE offload path; dense prefetch is better than UVA for prefill/TTFT but still PCIe-bound.
-  - `PrefetchOffloader` has ~2× pinned host-RAM amplification (keep pinned offload ≤~25 GB on the 62 GiB host) and its `StaticBufferPool` is under-accounted in `Available KV cache memory`.
-  - **Storage streaming (`mode="disk"`, PLE `disk_offload`) is a no-go on SATA-only `frankenrig`**; revisit only on an NVMe host.
-   - **VRAM-resident quantization (4-bit/WNA16/GPTQ/AWQ) is the primary path** for fitting ~30B+ models on 64 GB (8× 8 GB). On `main` (merged in #15), AWQ and compressed-tensors WNA16 dense are validated on real sm_61; AWQ-backed MoE is rejected below CC 75.
+    - On `frankenrig` (PCIe Gen1 ×4, ~0.81 GB/s/GPU, ~5.0 GB/s aggregate pinned), RAM offloading is a **capacity feature, not a speed feature** (~1.1–1.2 s/GiB/token at TP=1, ~0.15–0.25 s/GiB total at TP=8 pinned).
+    - **UVA works on `sm_61`** (`UnifiedAddressing=1`). Selective UVA MoE expert offload is the only tolerable MoE offload path; dense prefetch is better than UVA for prefill/TTFT but still PCIe-bound.
+    - `PrefetchOffloader` has ~2× pinned host-RAM amplification (keep pinned offload ≤~25 GB on the 62 GiB host) and its `StaticBufferPool` is under-accounted in `Available KV cache memory`.
+    - **Storage streaming (`mode="disk"`, PLE `disk_offload`) is a no-go on SATA-only `frankenrig`**; revisit only on an NVMe host.
+    - **VRAM-resident quantization (4-bit/WNA16/GPTQ/AWQ) is the primary path** for fitting ~30B+ models on 64 GB (8× 8 GB). On `main` (merged in #15), AWQ and compressed-tensors WNA16 dense are validated on real sm_61; AWQ-backed MoE is rejected below CC 75.
 - **Known `torch 2.10` custom-op gotchas:** `typing.get_type_hints()` turns `-> None` into `NoneType` (rejected by `infer_schema`) and fixed-length `tuple[T, T]` must not be flattened to `List[T]` (breaks `moe_forward_shared`).
 
 ---
@@ -97,7 +98,9 @@ When asked to evaluate or pull an upstream PR/improvement:
    - For kernel, attention, quantization, offloading, or serving changes, validate end-to-end on real `sm_61` (`frankenrig`).
 
 ### Active Backport & Feasibility Roadmap
+
 Check GitHub issues before starting overlapping work:
+
 - **#13** — Master upstream backport & model feasibility plan.
 - **#14** — MRV2 `sm_61` audit & lossless tiered KV offloading vs. TurboQuant.
 - **#15** — AWQ and `compressed-tensors` WNA16 on `sm_61`: merged on `main` in #15 (merge commit `5cd0561c4`), AWQ floor 60 with `awq_dequantize + torch.matmul` decode on CC < 7.5, adapted `dequantize.cuh` guard, `#63590` uint4 store, AWQ-backed MoE rejected < 75; compressed-tensors config floor 60 with per-scheme enforcement (WNA16 Exllama on `sm_61`, FP8/NVFP4/INT8-W8A8/W4A8-FP8 still gated), FP8 KV-cache gate 89; validated on real `sm_61` except MoE WNA16 E2E (selection only, unverified). 2026 software dequant evaluated as inert/deferred; report at `docs/pascal-quantization-feasibility.md`.
@@ -127,9 +130,9 @@ docker build -f docker/Dockerfile.pascal --target test -t vllm-pascal:5-sm61-tes
 - **Never use `cu129` or `cu13` PyTorch wheels** (`torch 2.10.0+cu129` only ships `sm_70+` and crashes on `sm_61` with `no kernel image is available`). Keep `cu126`.
 - **Python-only edits** apply immediately via editable install or read-only bind-mount during rapid validation; **C++/CUDA edits** (`csrc/`, `CMakeLists.txt`, `setup.py`) require rebuilding the extension/image.
 - **Key fork test suites:**
-  - `tests/v1/attention/test_pascal_sm61_guards.py`
-  - `tests/v1/attention/test_pascal_long_context_attention.py`
-  - `tests/platforms/test_pascal_compile_backend.py`
-  - `tests/v1/logits_processors/test_no_repeat_ngram.py`
+    - `tests/v1/attention/test_pascal_sm61_guards.py`
+    - `tests/v1/attention/test_pascal_long_context_attention.py`
+    - `tests/platforms/test_pascal_compile_backend.py`
+    - `tests/v1/logits_processors/test_no_repeat_ngram.py`
 - **No release tags** exist in a fresh clone until tagged (`git describe --tags` fails); release tags are annotated SemVer `vX.Y.Z` / `vX.Y.Z-rc.N` created on merged `main` commits via `.github/workflows/release.yml` (see [docker/README.md](../../docker/README.md#release-tagging-procedure)). Fetch tags (`git fetch --tags`) or set `VLLM_VERSION_OVERRIDE` / `SETUPTOOLS_SCM_PRETEND_VERSION` if needed.
 - **Pre-commit / lint (inside container):** `pre-commit run -a`.

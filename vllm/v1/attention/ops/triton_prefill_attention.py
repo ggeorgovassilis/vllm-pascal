@@ -257,18 +257,14 @@ def _run_torch_sdpa_fallback(
         if has_sliding_window:
             pos_q = torch.arange(seq_len, device=q.device).unsqueeze(1)
             pos_k = torch.arange(seq_len, device=q.device).unsqueeze(0)
-            allowed = torch.ones(
-                (seq_len, seq_len), dtype=torch.bool, device=q.device
-            )
+            allowed = torch.ones((seq_len, seq_len), dtype=torch.bool, device=q.device)
             if is_causal:
                 allowed &= pos_q >= pos_k
             if sliding_window_q > 0:
                 allowed &= pos_q - pos_k <= sliding_window_q
             if sliding_window_k > 0:
                 allowed &= pos_k - pos_q <= sliding_window_k
-            attn_mask = torch.zeros(
-                (seq_len, seq_len), dtype=q.dtype, device=q.device
-            )
+            attn_mask = torch.zeros((seq_len, seq_len), dtype=q.dtype, device=q.device)
             attn_mask.masked_fill_(~allowed, neg_inf)
             use_causal = False
         else:

@@ -16,17 +16,13 @@ import torch
 # other modules are imported.
 import vllm.env_override  # noqa: F401
 
-if not hasattr(torch, "accelerator"):
-    if torch.version.cuda is not None:
-        torch.accelerator = SimpleNamespace(  # type: ignore[attr-defined]
-            empty_cache=torch.cuda.empty_cache,
-            synchronize=torch.cuda.synchronize,
-        )
-    elif torch.version.hip is not None:
-        torch.accelerator = SimpleNamespace(  # type: ignore[attr-defined]
-            empty_cache=torch.cuda.empty_cache,
-            synchronize=torch.cuda.synchronize,
-        )
+if not hasattr(torch, "accelerator") and (
+    torch.version.cuda is not None or torch.version.hip is not None
+):
+    torch.accelerator = SimpleNamespace(  # type: ignore[attr-defined]
+        empty_cache=torch.cuda.empty_cache,
+        synchronize=torch.cuda.synchronize,
+    )
 
 MODULE_ATTRS = {
     "AsyncEngineArgs": ".engine.arg_utils:AsyncEngineArgs",

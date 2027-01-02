@@ -4,7 +4,6 @@
 from collections import defaultdict
 from collections.abc import MutableSequence
 from dataclasses import dataclass, field
-from typing import DefaultDict
 
 import torch
 
@@ -35,7 +34,7 @@ def _parse_no_repeat_ngram_size(params: SamplingParams) -> int:
 class _RequestState:
     ngram_size: int
     output_token_ids: MutableSequence[int]
-    seen_ngrams: DefaultDict[tuple[int, ...], set[int]] = field(
+    seen_ngrams: defaultdict[tuple[int, ...], set[int]] = field(
         default_factory=lambda: defaultdict(set)
     )
 
@@ -113,4 +112,3 @@ class NoRepeatNGramLogitsProcessor(LogitsProcessor):
 
 class MinerULogitsProcessor(NoRepeatNGramLogitsProcessor):
     """Compatibility alias for MinerU's documented logits processor name."""
-

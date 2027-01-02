@@ -74,9 +74,7 @@ def test_chunk_delta_h_prunes_bv64_two_warp_for_k_gt_64(patch_platform):
                 (32, 4),
                 (64, 4),
             }
-            assert not any(
-                c.num_warps == 2 and c.kwargs["BV"] == 64 for c in kept
-            )
+            assert not any(c.num_warps == 2 and c.kwargs["BV"] == 64 for c in kept)
 
         # K <= 64 is never pruned, and K passed as a named (positional) arg
         # works the same as a keyword arg.

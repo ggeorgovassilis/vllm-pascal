@@ -50,8 +50,13 @@ def _hybrid_block_major_cache(
     Mirrors ``GPUModelRunner._update_hybrid_attention_mamba_layout``.
     """
     base = torch.zeros(
-        2, NUM_BLOCKS, BLOCK_SIZE, NUM_KV_HEADS, HEAD_SIZE,
-        dtype=dtype, device=device,
+        2,
+        NUM_BLOCKS,
+        BLOCK_SIZE,
+        NUM_KV_HEADS,
+        HEAD_SIZE,
+        dtype=dtype,
+        device=device,
     )
     hidden_size = base.shape[2:].numel()
     return base.as_strided(
@@ -64,14 +69,19 @@ def _canonical_cache(
     dtype: torch.dtype = torch.float16, device: str = "cpu"
 ) -> torch.Tensor:
     return torch.zeros(
-        2, NUM_BLOCKS, BLOCK_SIZE, NUM_KV_HEADS, HEAD_SIZE,
-        dtype=dtype, device=device,
+        2,
+        NUM_BLOCKS,
+        BLOCK_SIZE,
+        NUM_KV_HEADS,
+        HEAD_SIZE,
+        dtype=dtype,
+        device=device,
     )
 
 
-def _build_inputs(device: str) -> tuple[
-    torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor
-]:
+def _build_inputs(
+    device: str,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Random K/V for ``SEQ_LEN`` tokens, kernel block table and slots.
 
     The block table uses distinct non-zero kernel block ids (``[2, 5, 7]``) and
@@ -88,8 +98,7 @@ def _build_inputs(device: str) -> tuple[
     block_table = torch.tensor([[2, 5, 7]], dtype=torch.int32, device=device)
     slots = torch.tensor(
         [
-            int(block_table[0, i // BLOCK_SIZE]) * BLOCK_SIZE
-            + (i % BLOCK_SIZE)
+            int(block_table[0, i // BLOCK_SIZE]) * BLOCK_SIZE + (i % BLOCK_SIZE)
             for i in range(SEQ_LEN)
         ],
         dtype=torch.int64,
@@ -184,22 +193,13 @@ def test_hybrid_kv_cache_write_read_and_decode_roundtrip(layout):
         ]
     )
     got_value = torch.stack(
-        [
-            value_cache[int(s // BLOCK_SIZE), :, :, int(s % BLOCK_SIZE)]
-            for s in slots
-        ]
+        [value_cache[int(s // BLOCK_SIZE), :, :, int(s % BLOCK_SIZE)] for s in slots]
     )
-    torch.testing.assert_close(
-        got_key.float(), key.float(), atol=1e-3, rtol=0
-    )
-    torch.testing.assert_close(
-        got_value.float(), value.float(), atol=1e-3, rtol=0
-    )
+    torch.testing.assert_close(got_key.float(), key.float(), atol=1e-3, rtol=0)
+    torch.testing.assert_close(got_value.float(), value.float(), atol=1e-3, rtol=0)
 
     torch.manual_seed(123)
-    query = torch.randn(
-        1, NUM_HEADS, HEAD_SIZE, dtype=torch.float16, device=device
-    )
+    query = torch.randn(1, NUM_HEADS, HEAD_SIZE, dtype=torch.float16, device=device)
     output = torch.empty_like(query)
     ops.paged_attention_v1(
         output,

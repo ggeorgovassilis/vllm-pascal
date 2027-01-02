@@ -102,7 +102,9 @@ def attach_router(app: FastAPI, supported_tasks: tuple["SupportedTask", ...]):
 
     # NOTE: Construct the TypeAdapters only once
     INVOCATION_TYPES = get_invocation_types(supported_tasks)
-    INVOCATION_VALIDATORS = [
+    INVOCATION_VALIDATORS: list[
+        tuple[pydantic.TypeAdapter[Any], tuple[GetHandlerFn, EndpointFn]]
+    ] = [
         (pydantic.TypeAdapter(request_type), (get_handler, endpoint))
         for request_type, (get_handler, endpoint) in INVOCATION_TYPES
     ]
