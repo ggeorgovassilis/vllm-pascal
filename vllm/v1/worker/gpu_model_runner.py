@@ -913,10 +913,44 @@ class GPUModelRunner(
             self._mamba_copy_bufs = mamba_utils.MambaCopyBuffers.create(
                 self.max_num_reqs,
                 self.kv_cache_config,
-                self.model.get_mamba_state_copy_func(),
+                self._get_mamba_state_copy_funcs(),
                 self._make_buffer,
             )
         return self._mamba_copy_bufs
+
+    def _get_mamba_state_copy_funcs(
+        self,
+    ) -> mamba_utils.MambaStateCopyFuncsByType:
+        """Resolve the per-mamba-type state copy functions for this model.
+
+        Models with multiple mamba state types (e.g. GDN plus a PLE
+        short-conv state) implement ``get_mamba_state_copy_funcs(mamba_types)``.
+        Models that only implement the legacy ``get_mamba_state_copy_func()``
+        hook are mapped to every mamba type in the current KV cache config.
+        """
+        _, mamba_specs = mamba_utils.get_mamba_groups(self.kv_cache_config)
+        mamba_types = {spec.mamba_type for spec in mamba_specs}
+        model = self.model
+        get_copy_funcs = getattr(model, "get_mamba_state_copy_funcs", None)
+        if callable(get_copy_funcs):
+            copy_funcs_by_type = get_copy_funcs(mamba_types)
+        else:
+            copy_funcs = model.get_mamba_state_copy_func()
+            copy_funcs_by_type = {mamba_type: copy_funcs for mamba_type in mamba_types}
+        missing_types = sorted(
+            mamba_type
+            for mamba_type in mamba_types
+            if not copy_funcs_by_type or mamba_type not in copy_funcs_by_type
+        )
+        if missing_types:
+            raise ValueError(
+                "missing mamba state copy funcs for mamba_type(s): "
+                + ", ".join(missing_types)
+            )
+        return {
+            mamba_type: copy_funcs_by_type[mamba_type]
+            for mamba_type in sorted(mamba_types)
+        }
 
     def _get_ple_ngram_config(self) -> tuple[int, int] | None:
         """Resolve the model's optional PLE/ngram hook (cached)."""
@@ -1393,7 +1427,7 @@ class GPUModelRunner(
                 self.requests,
                 self.mamba_state_idx,
                 self.compilation_config.static_forward_context,
-                self.model.get_mamba_state_copy_func(),
+                self._get_mamba_state_copy_funcs(),
                 self._get_mamba_copy_bufs(),
             )
         else:
@@ -3722,7 +3756,7 @@ class GPUModelRunner(
                     self.input_batch,
                     self.requests,
                     self.compilation_config.static_forward_context,
-                    self.model.get_mamba_state_copy_func(),
+                    self._get_mamba_state_copy_funcs(),
                     self._get_mamba_copy_bufs(),
                 )
 

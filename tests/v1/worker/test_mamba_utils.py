@@ -51,7 +51,7 @@ def test_resumed_req_ids_cleared_from_mamba_state_idx():
 
     with patch(
         "vllm.v1.worker.mamba_utils.get_mamba_groups",
-        return_value=([0], spec),
+        return_value=([0], [spec]),
     ):
         preprocess_mamba(
             sched,
@@ -61,7 +61,7 @@ def test_resumed_req_ids_cleared_from_mamba_state_idx():
             input_batch,
             {},
             {},
-            (),
+            {},
             MagicMock(),
         )
 

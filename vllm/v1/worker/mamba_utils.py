@@ -9,7 +9,8 @@ import torch
 
 from vllm.config import CacheConfig
 from vllm.model_executor.layers.mamba.mamba_utils import (
-    MambaStateCopyFunc,
+    MambaStateCopyFuncs,
+    MambaStateCopyFuncsByType,
 )
 from vllm.triton_utils import tl, triton
 from vllm.utils.math_utils import cdiv
@@ -49,7 +50,10 @@ def batch_memcpy(src_ptrs, dst_ptrs, sizes):
     batch_memcpy_kernel[grid](src_ptrs, dst_ptrs, sizes, BLOCK_SIZE=BLOCK_SIZE)
 
 
-def get_mamba_groups(kv_cache_config: KVCacheConfig) -> tuple[list[int], MambaSpec]:
+def get_mamba_groups(
+    kv_cache_config: KVCacheConfig,
+) -> tuple[list[int], list[MambaSpec]]:
+    """Return mamba KV cache group ids and their specs, in group order."""
     mamba_group_ids: list[int] = []
     mamba_specs: list[MambaSpec] = []
     for i in range(len(kv_cache_config.kv_cache_groups)):
@@ -58,8 +62,37 @@ def get_mamba_groups(kv_cache_config: KVCacheConfig) -> tuple[list[int], MambaSp
             mamba_group_ids.append(i)
             mamba_specs.append(kv_cache_spec)
     assert len(mamba_group_ids) > 0, "no mamba layers in the model"
-    assert all(mamba_specs[0] == spec for spec in mamba_specs)
-    return mamba_group_ids, mamba_specs[0]
+    assert all(isinstance(spec, MambaSpec) for spec in mamba_specs)
+    assert all(spec.block_size == mamba_specs[0].block_size for spec in mamba_specs), (
+        "all mamba KV cache groups must share the same block_size "
+        f"(got {[spec.block_size for spec in mamba_specs]})"
+    )
+    assert all(
+        spec.num_speculative_blocks == mamba_specs[0].num_speculative_blocks
+        for spec in mamba_specs
+    ), (
+        "all mamba KV cache groups must share the same num_speculative_blocks "
+        f"(got {[spec.num_speculative_blocks for spec in mamba_specs]})"
+    )
+    assert all(
+        spec.mamba_cache_mode == mamba_specs[0].mamba_cache_mode for spec in mamba_specs
+    ), (
+        "all mamba KV cache groups must share the same mamba_cache_mode "
+        f"(got {[spec.mamba_cache_mode for spec in mamba_specs]})"
+    )
+    return mamba_group_ids, mamba_specs
+
+
+def _get_copy_funcs_for_mamba_type(
+    mamba_state_copy_funcs_by_type: MambaStateCopyFuncsByType,
+    mamba_type: str,
+) -> MambaStateCopyFuncs:
+    copy_funcs = mamba_state_copy_funcs_by_type.get(mamba_type)
+    if not copy_funcs:
+        raise ValueError(
+            f"missing mamba state copy funcs for mamba_type {mamba_type!r}"
+        )
+    return copy_funcs
 
 
 @dataclasses.dataclass
@@ -74,14 +107,18 @@ class MambaCopyBuffers:
         cls,
         max_num_reqs: int,
         kv_cache_config: KVCacheConfig,
-        copy_funcs: tuple[MambaStateCopyFunc, ...],
+        mamba_state_copy_funcs_by_type: MambaStateCopyFuncsByType,
         make_buffer: Callable[..., CpuGpuBuffer],
     ) -> "MambaCopyBuffers":
-        mamba_group_ids, _ = get_mamba_groups(kv_cache_config)
-        entries_per_req = sum(
-            len(kv_cache_config.kv_cache_groups[gid].layer_names)
-            for gid in mamba_group_ids
-        ) * len(copy_funcs)
+        mamba_group_ids, mamba_specs = get_mamba_groups(kv_cache_config)
+        entries_per_req = 0
+        for mamba_group_id, mamba_spec in zip(mamba_group_ids, mamba_specs):
+            copy_funcs = _get_copy_funcs_for_mamba_type(
+                mamba_state_copy_funcs_by_type, mamba_spec.mamba_type
+            )
+            entries_per_req += len(
+                kv_cache_config.kv_cache_groups[mamba_group_id].layer_names
+            ) * len(copy_funcs)
         n = max_num_reqs * entries_per_req
         return cls(
             src_ptrs=make_buffer(n, dtype=torch.int64),
@@ -93,7 +130,7 @@ class MambaCopyBuffers:
 def collect_mamba_copy_meta(
     copy_bufs: MambaCopyBuffers,
     kv_cache_config: KVCacheConfig,
-    mamba_state_copy_funcs: tuple[MambaStateCopyFunc, ...],
+    mamba_state_copy_funcs_by_type: MambaStateCopyFuncsByType,
     mamba_group_ids: list[int],
     src_block_idx: int,
     dest_block_idx: int,
@@ -110,13 +147,21 @@ def collect_mamba_copy_meta(
     offset = copy_bufs.offset
 
     for mamba_group_id in mamba_group_ids:
+        kv_cache_group = kv_cache_config.kv_cache_groups[mamba_group_id]
+        mamba_spec = kv_cache_group.kv_cache_spec
+        assert isinstance(mamba_spec, MambaSpec), (
+            f"KV cache group {mamba_group_id} is not a MambaSpec"
+        )
+        copy_funcs = _get_copy_funcs_for_mamba_type(
+            mamba_state_copy_funcs_by_type, mamba_spec.mamba_type
+        )
         block_ids = req_state.block_ids[mamba_group_id]
         dest_block_id = block_ids[dest_block_idx]
-        layer_names = kv_cache_config.kv_cache_groups[mamba_group_id].layer_names
+        layer_names = kv_cache_group.layer_names
         for layer_name in layer_names:
             attention = forward_context[layer_name]
             kv_caches: list[torch.Tensor] = attention.kv_cache[0]
-            for state, state_copy_func in zip(kv_caches, mamba_state_copy_funcs):
+            for state, state_copy_func in zip(kv_caches, copy_funcs):
                 copy_spec = state_copy_func(
                     state, block_ids, src_block_idx, accept_token_bias + 1
                 )
@@ -148,18 +193,21 @@ def preprocess_mamba(
     input_batch: GPUInputBatch,
     requests: dict[str, CachedRequestState],
     forward_context: dict[str, Any],
-    mamba_state_copy_funcs: tuple[MambaStateCopyFunc, ...],
+    mamba_state_copy_funcs_by_type: MambaStateCopyFuncsByType,
     copy_bufs: MambaCopyBuffers,
 ):
     """
     Copy the mamba state of previous step to the last
     (1 + num_speculative_blocks) block.
     """
-    mamba_group_ids, mamba_spec = get_mamba_groups(kv_cache_config)
-    num_speculative_blocks = mamba_spec.num_speculative_blocks
+    mamba_group_ids, mamba_specs = get_mamba_groups(kv_cache_config)
+    # get_mamba_groups validates that all mamba groups share the same block
+    # size, speculative block count and cache mode; the shared mamba_state_idx
+    # relies on these being equal across groups.
+    num_speculative_blocks = mamba_specs[0].num_speculative_blocks
     # TODO(Chen): we need to optimize this function a lot
     assert cache_config.enable_prefix_caching
-    block_size = mamba_spec.block_size
+    block_size = mamba_specs[0].block_size
     finished_req_ids = scheduler_output.finished_req_ids
     preempted_req_ids = scheduler_output.preempted_req_ids or set()
     # We need to clear mamba_state_idx for resumed requests. When requests are
@@ -202,7 +250,7 @@ def preprocess_mamba(
             collect_mamba_copy_meta(
                 copy_bufs,
                 kv_cache_config,
-                mamba_state_copy_funcs,
+                mamba_state_copy_funcs_by_type,
                 mamba_group_ids,
                 prev_state_idx,
                 curr_state_idx,
@@ -221,7 +269,7 @@ def postprocess_mamba(
     requests: dict[str, CachedRequestState],
     mamba_state_idx: dict[str, int],
     forward_context: dict[str, Any],
-    mamba_state_copy_funcs: tuple[MambaStateCopyFunc, ...],
+    mamba_state_copy_funcs_by_type: MambaStateCopyFuncsByType,
     copy_bufs: MambaCopyBuffers,
 ):
     """
@@ -232,7 +280,8 @@ def postprocess_mamba(
     scheduled_spec_decode_tokens_dict = scheduler_output.scheduled_spec_decode_tokens
     num_accepted_tokens_cpu = input_batch.num_accepted_tokens_cpu
     # NOTE: can be optimized as this function always returns the same result
-    mamba_group_ids, mamba_spec = get_mamba_groups(kv_cache_config)
+    mamba_group_ids, mamba_specs = get_mamba_groups(kv_cache_config)
+    block_size = mamba_specs[0].block_size
     copy_bufs.offset = 0
     for i, req_id in enumerate(input_batch.req_ids):
         req_state = requests[req_id]
@@ -244,18 +293,16 @@ def postprocess_mamba(
             num_computed_tokens + num_scheduled_tokens - num_draft_tokens
         )
         new_num_computed_tokens = num_tokens_running_state + num_accepted_tokens - 1
-        aligned_new_computed_tokens = (
-            new_num_computed_tokens // mamba_spec.block_size * mamba_spec.block_size
-        )
+        aligned_new_computed_tokens = new_num_computed_tokens // block_size * block_size
         # TODO: how to ensure all blocks that cache_blocks called are cached here?
         if aligned_new_computed_tokens >= num_tokens_running_state:
             accept_token_bias = aligned_new_computed_tokens - num_tokens_running_state
             src_block_idx = mamba_state_idx[req_id]
-            dest_block_idx = aligned_new_computed_tokens // mamba_spec.block_size - 1
+            dest_block_idx = aligned_new_computed_tokens // block_size - 1
             collect_mamba_copy_meta(
                 copy_bufs,
                 kv_cache_config,
-                mamba_state_copy_funcs,
+                mamba_state_copy_funcs_by_type,
                 mamba_group_ids,
                 src_block_idx,
                 dest_block_idx,

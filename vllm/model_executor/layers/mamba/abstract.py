@@ -36,6 +36,16 @@ class MambaBase(AttentionLayerBase):
     def mamba_type(self) -> str:
         pass
 
+    @property
+    def is_kv_cache_tp_replicated(self) -> bool:
+        """Whether every TP rank holds the full mamba state.
+
+        Defaults to False (state sharded across TP ranks, e.g. GDN). Layers
+        whose state is replicated on every rank (e.g. the PLE short-conv
+        state) override this to return True.
+        """
+        return False
+
     @abstractmethod
     def get_state_dtype(self) -> tuple[torch.dtype, ...]:
         pass
@@ -55,6 +65,7 @@ class MambaBase(AttentionLayerBase):
                 if vllm_config.speculative_config
                 else 0
             ),
+            tp_replicated=self.is_kv_cache_tp_replicated,
         )
 
     def get_attn_backend(self) -> type[AttentionBackend]:
