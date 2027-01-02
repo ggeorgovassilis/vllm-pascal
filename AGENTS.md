@@ -261,7 +261,7 @@ remaining in-repo documentation is:
 
 | Path | Covers |
 |---|---|
-| [README.md](README.md) | Overview; published GHCR release image quickstart and authoritative validated serving recipes (Qwen3-ASR, 8x P104-100 256K-context and Qwen3.6-35B-A3B), optional local build from source, Pascal notes |
+| [README.md](README.md) | Overview; published GHCR release image quickstart and validated Qwen3.6-35B-A3B serving recipe, optional local build from source, Pascal notes |
 | [docker/README.md](docker/README.md) | Supported Pascal Docker build recipe and release management: published GHCR release images and tag scheme, release tagging procedure, release workflow (jobs, dry-run/draft, GitHub-hosted `ubuntu-24.04` runner, release-note labels/AI config), pinned base images, precompiled extension artifact, build/publish workflow, caching/parallelism timings, optional slim test target, smoke-run notes, #2 256K long-context QA note |
 | [docs/pascal-offload-feasibility.md](docs/pascal-offload-feasibility.md) | #18 spike report: measured frankenrig baseline (PCIe Gen1 ×4 ~0.8 GB/s/GPU, UVA on sm_61, SATA storage), offloader audit and backports, resident-vs-UVA-vs-prefetch benchmark matrix and failures, storage-streaming no-go, go/no-go envelopes for #13/#19, known gaps |
 | [docs/pascal-quantization-feasibility.md](docs/pascal-quantization-feasibility.md) | #15 report: capability gates and per-scheme floors, 8 upstream software-dequant/online-requant PRs (all inert on current sm_61 paths), Qwen4 FP8 / NemoChonk MXFP4 envelopes, prototype P1–P3, #15 implementation and real sm_61 validation (§2.6) |
@@ -460,8 +460,6 @@ sweep, startup, mm-processor).
 The validated worked examples are the README's Docker recipes:
 [Quickstart](README.md#quickstart),
 [Build from source (optional)](README.md#build-from-source-optional),
-[Run Qwen3-ASR on P40](README.md#run-qwen3-asr),
-[Run a 256K-context model on 8x P104-100](README.md#run-a-256k-context-model),
 and [Run Qwen3.6-35B-A3B on 8x P104-100](README.md#run-qwen36-35b-a3b).
 The P40 is one documented Pascal GPU — check the actual GPU in the live
 environment rather than assuming a P40.
@@ -469,7 +467,7 @@ environment rather than assuming a P40.
 **Hardware constraints:**
 
 - 48 KiB shared-memory-per-block limit for Triton kernels.
-- No tensor cores, no native BF16 — use `--dtype half` for BF16 checkpoints (e.g. MinerU2.5).
+- No tensor cores, no native BF16 — use `--dtype half` for BF16 checkpoints.
 - No FP8 (needs CC >= 8.9).
 - No FlashAttention/FlashInfer/FlashMLA/QuTLASS/vllm-flash-attn fast paths.
 - V1 attention fallback on CC < 8.0: `CUDA_PAGED_ATTN` → `TRITON_ATTN` (non-MLA), `TRITON_MLA` (MLA).
@@ -715,8 +713,7 @@ environment rather than assuming a P40.
   (1.13x concurrency),
   261K-token serving, prefix caching/chunked prefill and `TRITON_ATTN`
   regressions all validated on real sm_61; see the #2 note in
-  [docker/README.md](docker/README.md) and the README's
-  [256K recipe](README.md#run-a-256k-context-model).
+  [docker/README.md](docker/README.md).
 
 Both were originally filed against the old `ghcr.io/sasha0552/vllm:v0.9.0` image
 (V0 engine + XFormers), **not** the V1-only tree at `main`. #1 is resolved in

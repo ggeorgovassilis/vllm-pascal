@@ -20,7 +20,7 @@ Use the condensed reference below as your working baseline; only inspect deep fi
 |---|---|---|
 | `frankenrig` | **8× NVIDIA Tesla P104-100** (8 GB VRAM each = 64 GB total, CC 6.1), 62 GiB host RAM, 4 logical CPUs, **PCIe Gen1 ×4** (~0.81 GB/s H2D per GPU, ~5.0 GB/s aggregate pinned), **SATA SSD** (~0.52 GB/s seq, 18–29 MB/s rand 4K QD1, **no NVMe**) | Real `sm_61` validation and benchmarking target. All kernel/runtime/serving changes must be validated here (state model + flags). |
 | `hiphop` | Laptop with NVIDIA RTX 4060 (Ada, CC 8.9) | Dev host. **Always target `sm_6.1`** (`TORCH_CUDA_ARCH_LIST="6.1+PTX"`). Never cheat by building or validating native Ada (`8.9`) paths. Smoke runs on Ada must pass `attention_backend="TRITON_ATTN"` explicitly. |
-| Tesla P40 | 24 GB VRAM, CC 6.1 | Secondary documented Pascal target (Qwen3-ASR, Voxtral Mini 4B Realtime, MinerU2.5). Check live hardware before assuming P40 vs. P104-100. |
+| Tesla P40 | 24 GB VRAM, CC 6.1 | Secondary documented Pascal target. Check live hardware before assuming P40 vs. P104-100. |
 
 ---
 
