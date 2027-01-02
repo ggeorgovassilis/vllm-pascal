@@ -39,12 +39,19 @@ git diff --stat 5d6aae457..HEAD
 | Host | Hardware | Build/run target | Notes |
 |---|---|---|---|
 | `hiphop` (this laptop) | NVIDIA RTX 4060 (mobile), Ada CC 8.9 | sm_6.1 (Pascal) | |
-| `frankenrig` | 8x NVIDIA Tesla P104-100, Pascal CC 6.1 | sm_6.1 (Pascal) | real sm_61 validation target |
+| `frankenrig` | 8x NVIDIA Tesla P104-100, Pascal CC 6.1 | sm_6.1 (Pascal) | real sm_61 validation target; 120W `nvidia-smi` power-cap baseline |
 
 Both hosts target Pascal sm_6.1: even on `hiphop` (whose GPU is Ada), build
 **and** run against `sm_6.1` (e.g. `TORCH_CUDA_ARCH_LIST="6.1"`) so the fork's
 Pascal code paths are what get compiled and exercised. No cheating by building
 or running on the native Ada (8.9) target.
+
+**`frankenrig` GPU power-cap baseline:** the 8x P104-100 GPUs on `frankenrig`
+may have been power-capped with `nvidia-smi`. The agreed power-cap baseline for
+the P104-100 GPUs is **120W**. Always verify the power limit before running
+benchmarks (e.g. `nvidia-smi --query-gpu=index,power.limit --format=csv`) and
+ensure the 120W cap is applied (`sudo nvidia-smi -pl 120`) so benchmark results
+remain comparable across runs.
 
 ## 3. Repository map
 
@@ -484,7 +491,9 @@ Fork-added tests:
 
 **Benchmark**: `vllm bench serve --backend vllm --model <model> --dataset-name
 sharegpt --dataset-path <path> ...` (subcommands: latency, serve, throughput,
-sweep, startup, mm-processor).
+sweep, startup, mm-processor). Before running benchmarks on `frankenrig`, verify
+that the agreed **120W** `nvidia-smi` power-cap baseline is active on the
+P104-100 GPUs (see §2).
 
 **Editing rules**:
 
