@@ -44,6 +44,9 @@ CHECK_IMPORTS = {
             "tests/tokenizers_/test_hf.py",
             "tests/utils_/test_hashing.py",
             "tests/compile/test_aot_compile.py",
+            # V1 scheduler/output pickling round-trip tests
+            "tests/v1/core/test_output.py",
+            "tests/v1/core/test_scheduler.py",
             # cloudpickle
             "vllm/v1/executor/multiproc_executor.py",
             "vllm/v1/executor/ray_executor.py",
@@ -57,7 +60,16 @@ CHECK_IMPORTS = {
         pattern=r"^\s*(?:import\s+re(?:$|\s|,)|from\s+re\s+import)",
         tip="Replace 'import re' with 'import regex as re' or 'import regex'.",
         allowed_pattern=re.compile(r"^\s*import\s+regex(\s*|\s+as\s+re\s*)$"),
-        allowed_files={"setup.py"},
+        allowed_files={
+            "setup.py",
+            # Standalone host/CI/Docker scripts run on plain system Python
+            # without the `regex` package installed.
+            ".github/scripts/generate_release_notes.py",
+            ".github/scripts/release_version.py",
+            "docker/scripts/base_images.py",
+            "docker/scripts/precompiled_wheel.py",
+            "tools/pascal_offload_bench/summarize.py",
+        },
     ),
     "triton": ForbiddenImport(
         pattern=r"^(from|import)\s+triton(\s|\.|$)",

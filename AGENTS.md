@@ -371,7 +371,7 @@ docker build -f docker/Dockerfile.pascal --target test -t vllm-pascal:5-sm61-tes
 pre-commit install
 pre-commit run -a
 pre-commit run --hook-stage manual markdownlint
-pre-commit run --hook-stage manual mypy-3.10
+pre-commit run --hook-stage manual mypy-3.12
 ```
 
 **Tests**:
