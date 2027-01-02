@@ -196,7 +196,7 @@ Marlin is capability-gated globally:
 ### 2.5 What actually runs on sm_61 today
 
 This subsection describes the static base tree (`e104c7d2e`); the implemented
-#15 state on `main` and real-sm_61 results are in §2.6.
+\#15 state on `main` and real-sm_61 results are in §2.6.
 
 - **GPTQ dense (min 60) and the Exllama W4A16/W8A16 dense fallback** are the
   only quantized dense families whose config and kernel floors are at or below
@@ -342,29 +342,29 @@ Validated on frankenrig (8× P104-100, CC 6.1) from `/home/george/v15-src` at
   `org.opencontainers.image.revision=5cd0561c44937ea572862587a49c5cf747b0d048`,
   installed vllm `0.1.dev14642+g5cd0561c4.d20270101`, built from `main` at
   `5cd0561c4`.
-  - The superseded old `vllm-pascal:5-sm61` image `d528e73d08cd` (built from
-    `a51c34443`, the #18 merge) is no longer present in the local store; the
-    Docker/containerd image store dropped it when the tag moved (no explicit
-    prune).
-  - `vllm-pascal:5-sm61-test` was left unchanged at `48bb923bd24c` (pre-#15
-    build); `vllm-pascal:15-sm61-test` (`2c70924cf4f6`) remains the
-    #15-branch validated test image.
-  - Build was precompiled, ccache not re-entered; build log on frankenrig
-    `/home/george/v15-validation/merged-main-build.log`, smoke log
-    `/home/george/v15-validation/merged-main-smoke.log`.
-  - Smoke inside the new image on P104-100: GPU `NVIDIA P104-100` CC `(6,1)`,
-    `torch 2.10.0+cu126`, `compile_backend: eager`,
-    `torch.ops._C.awq_dequantize` exists and a small `awq_dequantize` call on
-    real P104-100 returned finite fp16 output `(128, 512)`.
+    - The superseded old `vllm-pascal:5-sm61` image `d528e73d08cd` (built from
+      `a51c34443`, the #18 merge) is no longer present in the local store; the
+      Docker/containerd image store dropped it when the tag moved (no explicit
+      prune).
+    - `vllm-pascal:5-sm61-test` was left unchanged at `48bb923bd24c` (pre-#15
+      build); `vllm-pascal:15-sm61-test` (`2c70924cf4f6`) remains the
+      #15-branch validated test image.
+    - Build was precompiled, ccache not re-entered; build log on frankenrig
+      `/home/george/v15-validation/merged-main-build.log`, smoke log
+      `/home/george/v15-validation/merged-main-smoke.log`.
+    - Smoke inside the new image on P104-100: GPU `NVIDIA P104-100` CC `(6,1)`,
+      `torch 2.10.0+cu126`, `compile_backend: eager`,
+      `torch.ops._C.awq_dequantize` exists and a small `awq_dequantize` call on
+      real P104-100 returned finite fp16 output `(128, 512)`.
 - **Tests:**
-  - `pytest -q tests/model_executor/test_pascal_quantization_gating.py` →
-    **42 passed, 0 skipped** (including
-    `test_wna16_dense_selects_exllama_on_sm61`).
-  - `pytest -q tests/kernels/quantization/test_awq.py` → **18 passed,
-    1 skipped** (skipped only upstream `test_awq_gemm_opcheck`; all 16
-    `test_awq_dequantize` parity params were exact at `atol=rtol=0`, opcheck
-    passed, `test_awq_linear_method_decode_uses_dequantize_on_sm61` passed on
-    real P104-100).
+    - `pytest -q tests/model_executor/test_pascal_quantization_gating.py` →
+      **42 passed, 0 skipped** (including
+      `test_wna16_dense_selects_exllama_on_sm61`).
+    - `pytest -q tests/kernels/quantization/test_awq.py` → **18 passed,
+      1 skipped** (skipped only upstream `test_awq_gemm_opcheck`; all 16
+      `test_awq_dequantize` parity params were exact at `atol=rtol=0`, opcheck
+      passed, `test_awq_linear_method_decode_uses_dequantize_on_sm61` passed on
+      real P104-100).
 - **Real-platform checks (no monkeypatch):** `get_device_capability() = (6,1)`;
   AWQ config min cap 60; compressed-tensors config min cap 60; AWQ-backed MoE
   rejected with a clear `ValueError` (min 75, current 61);
@@ -375,20 +375,20 @@ Validated on frankenrig (8× P104-100, CC 6.1) from `/home/george/v15-src` at
 - **E2E TP=1** (`--dtype half --enforce-eager --max-model-len 512
   --gpu-memory-utilization 0.75`, default `CUDA_PAGED_ATTN`, no
   `TRITON_ATTN` override, HF offline):
-  - AWQ dense `Qwen/Qwen2.5-0.5B-Instruct-AWQ`: `quantization=awq`, model
-    load 0.43 GiB, KV cache 4.08 GiB / 356,432 tokens, total engine load
-    37.86 s, generate 0.68 s for 8 greedy tokens, output
-    `' Paris. The capital of the United States'` (greedy 8 tokens from "The
-    capital of France is"). A first harness run failed only because the
-    validation script lacked an `if __name__ == "__main__"` multiprocessing
-    guard; that is not a vLLM issue.
-  - compressed-tensors WNA16 dense
-    `nm-testing/tinyllama-oneshot-w4a16-group128-v2`: log
-    `Using ExllamaLinearKernel for CompressedTensorsWNA16`,
-    `quantization=compressed-tensors`, model load 0.74 GiB, KV cache
-    4.81 GiB / 229,424 tokens, total engine load 179.58 s (profile/create kv
-    cache/warmup model 143.86 s), generate 5.30 s for 8 greedy tokens, output
-    `' Paris. The capital of France is Paris'`.
+    - AWQ dense `Qwen/Qwen2.5-0.5B-Instruct-AWQ`: `quantization=awq`, model
+      load 0.43 GiB, KV cache 4.08 GiB / 356,432 tokens, total engine load
+      37.86 s, generate 0.68 s for 8 greedy tokens, output
+      `' Paris. The capital of the United States'` (greedy 8 tokens from "The
+      capital of France is"). A first harness run failed only because the
+      validation script lacked an `if __name__ == "__main__"` multiprocessing
+      guard; that is not a vLLM issue.
+    - compressed-tensors WNA16 dense
+      `nm-testing/tinyllama-oneshot-w4a16-group128-v2`: log
+      `Using ExllamaLinearKernel for CompressedTensorsWNA16`,
+      `quantization=compressed-tensors`, model load 0.74 GiB, KV cache
+      4.81 GiB / 229,424 tokens, total engine load 179.58 s (profile/create kv
+      cache/warmup model 143.86 s), generate 5.30 s for 8 greedy tokens, output
+      `' Paris. The capital of France is Paris'`.
 - **Performance note:** Exllama WNA16 warmup is slow on P104-100 (143.86 s for
   TinyLlama-1.1B TP=1) but functional; this is an honest observation, not a
   failure.

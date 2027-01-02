@@ -489,14 +489,14 @@ evidence:
   ['CUDA_PAGED_ATTN', 'TRITON_ATTN']`), with `--dtype half --enforce-eager
   --max-model-len 8192 --max-num-batched-tokens 512 --enable-prefix-caching
   --enable-chunked-prefill --enable-prompt-tokens-details`:
-  - `Qwen2.5-0.5B-Instruct` (head64): baseline HTTP 200; 1510-token chunked
-    prefill HTTP 200; exact-repeat/shared-prefix cached tokens `1504`/`1488`;
-    4-way concurrent shared-prefix batch all HTTP 200/non-empty.
-  - `Qwen2.5-3B-Instruct` (head128): same scenarios all HTTP 200 with cached
-    tokens `1504`/`1488` and 4-way concurrency; on the 8 GB P104 it needed
-    `--gpu-memory-utilization 0.95` to leave KV-cache memory after the 5.79
-    GiB model load. No `no kernel image`, `OutOfResources`, `CUDA error`, or
-    `Traceback` appeared in server logs.
+    - `Qwen2.5-0.5B-Instruct` (head64): baseline HTTP 200; 1510-token chunked
+      prefill HTTP 200; exact-repeat/shared-prefix cached tokens `1504`/`1488`;
+      4-way concurrent shared-prefix batch all HTTP 200/non-empty.
+    - `Qwen2.5-3B-Instruct` (head128): same scenarios all HTTP 200 with cached
+      tokens `1504`/`1488` and 4-way concurrency; on the 8 GB P104 it needed
+      `--gpu-memory-utilization 0.95` to leave KV-cache memory after the 5.79
+      GiB model load. No `no kernel image`, `OutOfResources`, `CUDA error`, or
+      `Traceback` appeared in server logs.
 - `vllm-pascal:5-sm61-test` passed `tests/test_logger.py
   tests/v1/logits_processors/test_no_repeat_ngram.py` (25 passed in 22.26s
   with `--gpus all`).
