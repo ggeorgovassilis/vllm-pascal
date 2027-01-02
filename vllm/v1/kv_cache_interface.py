@@ -278,6 +278,13 @@ class MambaSpec(KVCacheSpec):
     mamba_type: str = "mamba2"
     mamba_cache_mode: str = "none"
     num_speculative_blocks: int = 0
+    # False: the state is sharded across TP ranks (e.g. GDN). True: every TP
+    # rank holds the full state (e.g. the replicated PLE conv state).
+    # ``shapes``, ``dtypes`` and the page/memory sizes below already describe
+    # the per-rank state; ``tp_replicated`` is metadata only. Cross-rank
+    # memory accounting is intentionally left to the PLE memory strategy
+    # (#39/#43).
+    tp_replicated: bool = False
 
     @property
     def page_size_bytes(self) -> int:
@@ -426,7 +433,13 @@ class UniformTypeKVCacheSpecs(KVCacheSpec):
         elif isinstance(one_spec, MambaSpec):
             return all(
                 isinstance(spec, MambaSpec)
+                and spec.mamba_type == one_spec.mamba_type
+                and spec.shapes == one_spec.shapes
+                and spec.dtypes == one_spec.dtypes
+                and spec.mamba_cache_mode == one_spec.mamba_cache_mode
                 and spec.num_speculative_blocks == one_spec.num_speculative_blocks
+                and spec.tp_replicated == one_spec.tp_replicated
+                and spec.page_size_padded == one_spec.page_size_padded
                 for spec in kv_cache_specs.values()
             )
         else:

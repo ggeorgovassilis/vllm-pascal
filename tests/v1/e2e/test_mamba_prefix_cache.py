@@ -15,7 +15,7 @@ from tests.utils import create_new_process_for_each_test
 from vllm import LLM, SamplingParams, TokensPrompt
 from vllm.config import CacheConfig
 from vllm.distributed import cleanup_dist_env_and_memory
-from vllm.model_executor.layers.mamba.mamba_utils import MambaStateCopyFunc
+from vllm.model_executor.layers.mamba.mamba_utils import MambaStateCopyFuncsByType
 from vllm.sequence import IntermediateTensors
 from vllm.v1.attention.backends.utils import CommonAttentionMetadata
 from vllm.v1.core.kv_cache_manager import KVCacheBlocks, KVCacheManager
@@ -210,7 +210,7 @@ def get_fake_execute_model_fn(original_execute_model_fn: Callable):
                 iter(scheduler_output.num_scheduled_tokens.values())
             )
             assert num_scheduled_tokens == cur_step_action.num_scheduled_tokens
-        mamba_group_ids, mamba_spec = get_mamba_groups(self.kv_cache_config)
+        mamba_group_ids, mamba_specs = get_mamba_groups(self.kv_cache_config)
         mamba_group_id = mamba_group_ids[0]
         mamba_layer_name = self.kv_cache_config.kv_cache_groups[
             mamba_group_id
@@ -245,7 +245,7 @@ def get_fake_execute_model_fn(original_execute_model_fn: Callable):
                 > last_num_computed_tokens // BLOCK_SIZE
             ):
                 # generated a new aligned block in this step
-                block_idx = num_computed_tokens // mamba_spec.block_size - 1
+                block_idx = num_computed_tokens // mamba_specs[0].block_size - 1
                 block_id = (
                     self.input_batch.block_table.block_tables[mamba_group_id]
                     .block_table.cpu[0, block_idx]
@@ -297,7 +297,7 @@ def get_fake_process_mamba_fn(
             assert len(copy_info[0]) == len(copy_info[1]) == len(copy_info[2]) == 0
         else:
             assert len(copy_info[0]) == len(copy_info[1]) == len(copy_info[2]) == 2
-            mamba_group_ids, mamba_spec = get_mamba_groups(kv_cache_config)
+            mamba_group_ids, _ = get_mamba_groups(kv_cache_config)
             mamba_group_id = mamba_group_ids[0]
             mamba_layer_name = kv_cache_config.kv_cache_groups[
                 mamba_group_id
@@ -324,7 +324,7 @@ def get_fake_process_mamba_fn(
         input_batch: GPUInputBatch,
         requests: dict[str, CachedRequestState],
         forward_context: dict[str, Any],
-        mamba_state_copy_funcs: tuple[MambaStateCopyFunc, ...],
+        mamba_state_copy_funcs_by_type: MambaStateCopyFuncsByType,
         copy_bufs: mamba_utils.MambaCopyBuffers,
     ):
         nonlocal copy_info
@@ -337,7 +337,7 @@ def get_fake_process_mamba_fn(
             input_batch,
             requests,
             forward_context,
-            mamba_state_copy_funcs,
+            mamba_state_copy_funcs_by_type,
             copy_bufs,
         )
         if cur_step_action is not None:
@@ -356,7 +356,7 @@ def get_fake_process_mamba_fn(
         requests: dict[str, CachedRequestState],
         mamba_state_idx: dict[str, int],
         forward_context: dict[str, Any],
-        mamba_state_copy_funcs: tuple[MambaStateCopyFunc, ...],
+        mamba_state_copy_funcs_by_type: MambaStateCopyFuncsByType,
         copy_bufs: mamba_utils.MambaCopyBuffers,
     ):
         nonlocal copy_info
@@ -368,7 +368,7 @@ def get_fake_process_mamba_fn(
             requests,
             mamba_state_idx,
             forward_context,
-            mamba_state_copy_funcs,
+            mamba_state_copy_funcs_by_type,
             copy_bufs,
         )
         if cur_step_action is not None:

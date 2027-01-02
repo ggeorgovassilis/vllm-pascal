@@ -32,7 +32,10 @@ from vllm.config import ModelConfig, SpeechToTextConfig
 from vllm.inputs import TokensPrompt
 from vllm.inputs.data import PromptType
 from vllm.logger import init_logger
-from vllm.model_executor.layers.mamba.mamba_utils import MambaStateCopyFunc
+from vllm.model_executor.layers.mamba.mamba_utils import (
+    MambaStateCopyFunc,
+    MambaStateCopyFuncsByType,
+)
 from vllm.model_executor.layers.quantization import QuantizationConfig
 from vllm.utils.collection_utils import common_prefix
 from vllm.utils.func_utils import supports_kw
@@ -803,6 +806,20 @@ class IsHybrid(Protocol):
             caching in align mode.
         """
         ...
+
+    @classmethod
+    def get_mamba_state_copy_funcs(
+        cls, mamba_types: set[str]
+    ) -> MambaStateCopyFuncsByType:
+        """Calculate copy-function callables keyed by mamba type.
+
+        Models with more than one mamba state type (e.g. GDN plus the PLE
+        short-conv state) override this method. The default maps every
+        requested type to the legacy single-tuple hook
+        ``get_mamba_state_copy_func()``.
+        """
+        copy_funcs = cls.get_mamba_state_copy_func()
+        return {mamba_type: copy_funcs for mamba_type in mamba_types}
 
 
 @overload

@@ -243,6 +243,111 @@ OPTIMIZATION_LEVEL_TO_CONFIG = {
 }
 
 
+def model_config_uses_ple(model_config: ModelConfig | None) -> bool:
+    """Return True if the model config declares PLE/ngram embedding layers."""
+    hf_text_config = getattr(model_config, "hf_text_config", None)
+    if hf_text_config is None:
+        return False
+    return bool(getattr(hf_text_config, "ple_layer_ids", None))
+
+
+def resolve_async_scheduling(
+    scheduler_config: SchedulerConfig,
+    speculative_config: SpeculativeConfig | None,
+    executor_backend: str | None,
+    uses_ple: bool,
+) -> None:
+    """Resolve ``scheduler_config.async_scheduling`` in place.
+
+    PLE/ngram models build their per-step ``ngram_context`` on the CPU from
+    ``InputBatch.token_ids_cpu``, which contains ``-1`` placeholders for
+    sampled tokens under async scheduling. Until a GPU-side context path
+    exists, PLE/ngram models require synchronous scheduling.
+    """
+    executor_supports_async_sched = executor_backend in (
+        "mp",
+        "uni",
+        "external_launcher",
+    )
+
+    if scheduler_config.async_scheduling:
+        # Async scheduling explicitly enabled, hard fail any incompatibilities.
+        # Currently, async scheduling only support eagle speculative
+        # decoding.
+        if uses_ple:
+            raise ValueError(
+                "Async scheduling is not supported for PLE/ngram models in "
+                "this milestone because the ngram context is built from CPU "
+                "token ids that are placeholders under async scheduling. Pass "
+                "--no-async-scheduling to disable it."
+            )
+        if speculative_config is not None:
+            if (
+                speculative_config.method not in get_args(EagleModelTypes)
+                and speculative_config.method not in get_args(NgramGPUTypes)
+                and speculative_config.method != "draft_model"
+            ):
+                raise ValueError(
+                    "Currently, async scheduling is only supported "
+                    "with EAGLE/MTP/Draft Model/NGram GPU kind of "
+                    "speculative decoding"
+                )
+            if speculative_config.disable_padded_drafter_batch:
+                raise ValueError(
+                    "Async scheduling is not compatible with "
+                    "disable_padded_drafter_batch=True."
+                )
+        if not executor_supports_async_sched:
+            raise ValueError(
+                "Currently, async scheduling only supports `mp`, `uni`, or "
+                "`external_launcher` distributed executor backend, but you chose "
+                f"`{executor_backend}`."
+            )
+    elif scheduler_config.async_scheduling is None:
+        # Enable async scheduling unless there is an incompatible option.
+        if uses_ple:
+            logger.warning_once(
+                "Async scheduling is not supported for PLE/ngram models in "
+                "this milestone and will be disabled. Pass "
+                "--no-async-scheduling to silence this warning.",
+                scope="local",
+            )
+            scheduler_config.async_scheduling = False
+        elif (
+            speculative_config is not None
+            and speculative_config.method not in get_args(EagleModelTypes)
+            and speculative_config.method not in get_args(NgramGPUTypes)
+        ):
+            logger.warning_once(
+                "Async scheduling not supported with %s-based "
+                "speculative decoding and will be disabled.",
+                speculative_config.method,
+                scope="local",
+            )
+            scheduler_config.async_scheduling = False
+        elif (
+            speculative_config is not None
+            and speculative_config.disable_padded_drafter_batch
+        ):
+            logger.warning_once(
+                "Async scheduling is not compatible with "
+                "disable_padded_drafter_batch=True and will be disabled.",
+                scope="local",
+            )
+            scheduler_config.async_scheduling = False
+        elif not executor_supports_async_sched:
+            logger.warning_once(
+                "Async scheduling will be disabled because it is not supported "
+                "with the `%s` distributed executor backend (only `mp`, `uni`, and "
+                "`external_launcher` are supported).",
+                executor_backend,
+                scope="local",
+            )
+            scheduler_config.async_scheduling = False
+        else:
+            scheduler_config.async_scheduling = True
+
+
 @config(config=ConfigDict(arbitrary_types_allowed=True))
 class VllmConfig:
     """Dataclass which contains all vllm-related configuration. This
@@ -683,73 +788,12 @@ class VllmConfig:
             )
 
         executor_backend = self.parallel_config.distributed_executor_backend
-        executor_supports_async_sched = executor_backend in (
-            "mp",
-            "uni",
-            "external_launcher",
+        resolve_async_scheduling(
+            scheduler_config=self.scheduler_config,
+            speculative_config=self.speculative_config,
+            executor_backend=executor_backend,
+            uses_ple=model_config_uses_ple(self.model_config),
         )
-
-        if self.scheduler_config.async_scheduling:
-            # Async scheduling explicitly enabled, hard fail any incompatibilities.
-            # Currently, async scheduling only support eagle speculative
-            # decoding.
-            if self.speculative_config is not None:
-                if (
-                    self.speculative_config.method not in get_args(EagleModelTypes)
-                    and self.speculative_config.method not in get_args(NgramGPUTypes)
-                    and self.speculative_config.method != "draft_model"
-                ):
-                    raise ValueError(
-                        "Currently, async scheduling is only supported "
-                        "with EAGLE/MTP/Draft Model/NGram GPU kind of "
-                        "speculative decoding"
-                    )
-                if self.speculative_config.disable_padded_drafter_batch:
-                    raise ValueError(
-                        "Async scheduling is not compatible with "
-                        "disable_padded_drafter_batch=True."
-                    )
-            if not executor_supports_async_sched:
-                raise ValueError(
-                    "Currently, async scheduling only supports `mp`, `uni`, or "
-                    "`external_launcher` distributed executor backend, but you chose "
-                    f"`{executor_backend}`."
-                )
-        elif self.scheduler_config.async_scheduling is None:
-            # Enable async scheduling unless there is an incompatible option.
-            if (
-                self.speculative_config is not None
-                and self.speculative_config.method not in get_args(EagleModelTypes)
-                and self.speculative_config.method not in get_args(NgramGPUTypes)
-            ):
-                logger.warning_once(
-                    "Async scheduling not supported with %s-based "
-                    "speculative decoding and will be disabled.",
-                    self.speculative_config.method,
-                    scope="local",
-                )
-                self.scheduler_config.async_scheduling = False
-            elif (
-                self.speculative_config is not None
-                and self.speculative_config.disable_padded_drafter_batch
-            ):
-                logger.warning_once(
-                    "Async scheduling is not compatible with "
-                    "disable_padded_drafter_batch=True and will be disabled.",
-                    scope="local",
-                )
-                self.scheduler_config.async_scheduling = False
-            elif not executor_supports_async_sched:
-                logger.warning_once(
-                    "Async scheduling will be disabled because it is not supported "
-                    "with the `%s` distributed executor backend (only `mp`, `uni`, and "
-                    "`external_launcher` are supported).",
-                    executor_backend,
-                    scope="local",
-                )
-                self.scheduler_config.async_scheduling = False
-            else:
-                self.scheduler_config.async_scheduling = True
 
         logger.info_once(
             "Asynchronous scheduling is %s.",

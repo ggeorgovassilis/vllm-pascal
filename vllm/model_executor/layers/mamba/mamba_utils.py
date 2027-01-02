@@ -260,6 +260,12 @@ Parameters:
       Range: 1 .. 1 + num_speculative_tokens (inclusive).
 """
 
+MambaStateCopyFuncs: TypeAlias = tuple[MambaStateCopyFunc, ...]
+"""The state copy functions for all states of a single mamba layer, in order."""
+
+MambaStateCopyFuncsByType: TypeAlias = dict[str, MambaStateCopyFuncs]
+"""State copy functions keyed by mamba type (e.g. ``"gdn_attention"``)."""
+
 
 def get_conv_copy_spec(
     state: torch.Tensor,
