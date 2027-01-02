@@ -282,7 +282,7 @@ Image `vllm-pascal:5-sm61` (`8c268d3f0fb6`, built from merged `main` at
 | Peak GPU memory | 7,187–7,199 MiB of 8,192 MiB per GPU (~1 GiB headroom) |
 | Cold first prefill | ~21 min of `ptxas` on 4 CPUs; needed `VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS=2400` + persistent `TRITON_CACHE_DIR` |
 | Warm generation | 16 greedy tokens in 35.38 s |
-| Raw prompt `The capital of France is` | `Paris` then repeated token id 0 (`!`) in all runs |
+| Raw prompt `The capital of France is` | `" Paris"` then repeated token id 0 (`!`) in all runs |
 
 No quantization rejection, OOM or shared-memory crash occurred on the
 canonical image. Chat-templated France and raw Germany were coherent, so the
@@ -397,8 +397,8 @@ Needle-answer runs (expected `7641`; all answers correct):
     - sampled thinking hit `max_tokens` while still in reasoning (verbose, not
       corrupted; no tool call emitted in that run).
 - **Coherence**: chat "Hello" ×3 → "Hello! How can I help you today?"; raw
-  `The capital of France is` → `Paris. Paris is a major European city...`;
-  raw `The capital of Germany is` → `Berlin. Berlin is a city-state...`.
+  `The capital of France is` → `" Paris. Paris is a major European city..."`;
+  raw `The capital of Germany is` → `" Berlin. Berlin is a city-state..."`.
 
 ### 5.7 Prefix caching under `TRITON_ATTN` (recommended ON)
 
@@ -454,9 +454,9 @@ Identical greedy requests on Qwen3.5-0.8B with logprobs show that the
 diverges**:
 
 - "Hello": first token `-0.026` on both; second token TRITON `!` (`-0.125`,
-  then `How`) vs `CUDA_PAGED_ATTN` `,` (`-0.991`).
+  then `" How"`) vs `CUDA_PAGED_ATTN` `,` (`-0.991`).
 - "Explain why the sky is blue": first token `The` (`-1.201`) both.
-- raw "The capital of France is": first token `Paris` (`-2.048`, same top-3)
+- raw "The capital of France is": first token `" Paris"` (`-2.048`, same top-3)
   both; second token TRITON `.` (`-0.632`) vs `CUDA_PAGED_ATTN` `,` (`-0.844`).
 
 Prefill (attention/GDN/rotary/KV write) is correct in `CUDA_PAGED_ATTN`; the
