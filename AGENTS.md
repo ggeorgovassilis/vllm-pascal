@@ -347,7 +347,9 @@ docker build -f docker/Dockerfile.pascal --target test -t vllm-pascal:5-sm61-tes
   image (`NATIVE_KEY`) are large, published on first use and reused by
   Python-only releases; pre-seeding them is optional if the first build is too
   large for the standard runner: `base_images.py build --push` and
-  `precompiled_wheel.py build --pull-bases` + `publish`.
+  `precompiled_wheel.py build --pull-bases` + `publish`. The stock runner caps
+  the extension compile at `MAX_JOBS=2`, `NVCC_THREADS=1` because the
+  Dockerfile default `MAX_JOBS=16` can exhaust 16 GB RAM.
 - **Release notes:** `.github/scripts/generate_release_notes.py` combines a
   best-effort AI summary (placeholder fallback; optional `AI_SUMMARY_MODEL`
   default `openai/gpt-4o-mini`, `AI_SUMMARY_ENDPOINT`, `AI_SUMMARY_TOKEN`

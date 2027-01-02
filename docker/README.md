@@ -244,11 +244,15 @@ python3 docker/scripts/precompiled_wheel.py verify       # verify manifest/wheel
 python3 docker/scripts/precompiled_wheel.py publish      # push artefact image to registry
 python3 docker/scripts/precompiled_wheel.py build --no-cache  # force cold native rebuild of the artefact
 python3 docker/scripts/precompiled_wheel.py build --pull-bases  # allow BuildKit to pull missing base images
+python3 docker/scripts/precompiled_wheel.py build --pull-bases --max-jobs 2 --nvcc-threads 1  # cap compile parallelism
 ```
 
 `build` requires the pinned base images to exist locally unless `--pull-bases`
 is passed, in which case BuildKit pulls missing bases from the registry (the
 release workflow uses `--pull-bases` in its `ensure-extension` job).
+`--max-jobs` and `--nvcc-threads` are optional and forwarded as the
+`MAX_JOBS` / `NVCC_THREADS` build args to the `precompiled-wheel-export`
+target; when omitted, the Dockerfile defaults are used.
 
 Consume it locally without compiling (`csrc-build` is not in this chain):
 
@@ -360,7 +364,8 @@ The workflow has five jobs:
    `pascal-build-base-push` / `pascal-runtime-base-push` bake targets.
 3. **`ensure-extension`**: checks GHCR for
    `ghcr.io/ggeorgovassilis/vllm-pascal-extension:<NATIVE_KEY>`; when missing
-   it runs `python3 docker/scripts/precompiled_wheel.py build --pull-bases`
+   it runs
+   `python3 docker/scripts/precompiled_wheel.py build --pull-bases --max-jobs 2 --nvcc-threads 1`
    followed by `python3 docker/scripts/precompiled_wheel.py publish`.
 4. **`build-and-push-release`**: builds `Dockerfile.pascal` target
    `runtime-precompiled` for `linux/amd64` with `SETUPTOOLS_SCM_PRETEND_VERSION`
@@ -438,6 +443,11 @@ python3 docker/scripts/base_images.py build --push
 python3 docker/scripts/precompiled_wheel.py build --pull-bases
 python3 docker/scripts/precompiled_wheel.py publish
 ```
+
+The stock `ubuntu-24.04` release runner caps the extension compile at
+`MAX_JOBS=2` and `NVCC_THREADS=1` in the `ensure-extension` job because the
+Dockerfile defaults (`MAX_JOBS=16`) can exhaust the runner's 16 GB RAM and
+kill the hosted runner during the native extension build.
 
 ### Release-note labels and configuration
 
