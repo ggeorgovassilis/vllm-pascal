@@ -66,7 +66,8 @@ The MkDocs documentation tree (`mkdocs.yaml`, `examples/`, `benchmarks/`,
 (`docs/pascal-offload-feasibility.md`), the #15 quantization feasibility
 report (`docs/pascal-quantization-feasibility.md`), the #17 FLA/GDN report
 (`docs/pascal-fla-gdn-feasibility.md`) and the #16 attention/SWA/backports
-report (`docs/pascal-attention-swa-backports.md`).
+report (`docs/pascal-attention-swa-backports.md`), plus the #19 target-model
+feasibility report (`docs/pascal-target-model-feasibility.md`).
 
 Inside `vllm/`:
 
@@ -256,8 +257,8 @@ hybrid KV write-stride fix `0467eeb31`, `819f21204` (`#75084`), `bd8ae9939`
 ## 5. Documentation index
 
 The MkDocs documentation tree (`mkdocs.yaml`) has been removed from this fork;
-`docs/` keeps the README logo assets and the #18, #15, #17 and #16 reports. The
-remaining in-repo documentation is:
+`docs/` keeps the README logo assets and the #18, #15, #17, #16 and #19
+reports. The remaining in-repo documentation is:
 
 | Path | Covers |
 |---|---|
@@ -267,6 +268,7 @@ remaining in-repo documentation is:
 | [docs/pascal-quantization-feasibility.md](docs/pascal-quantization-feasibility.md) | #15 report: capability gates and per-scheme floors, 8 upstream software-dequant/online-requant PRs (all inert on current sm_61 paths), Qwen4 FP8 / NemoChonk MXFP4 envelopes, prototype P1–P3, #15 implementation and real sm_61 validation (§2.6) |
 | [docs/pascal-fla-gdn-feasibility.md](docs/pascal-fla-gdn-feasibility.md) | #17 report: FLA/GDN 48 KiB compile audit and guards, `#36242`/`#78248`/`#74616` backports, Qwen3.6-35B-A3B checkpoint/format analysis, canonical baseline, validated `TRITON_ATTN` serving recipe, `CUDA_PAGED_ATTN` hybrid-decode root-cause diagnosis (root cause fixed in #16), open items |
 | [docs/pascal-attention-swa-backports.md](docs/pascal-attention-swa-backports.md) | #16 report: SWA fix in `CUDA_PAGED_ATTN` (routing, window semantics, bounded fallbacks), hybrid attention/Mamba KV write-stride fix, `reshape_and_cache` audit no-op verdict, ported/skipped/deferred upstream backport table, fork-added tests, real sm_61 validation (image `vllm-pascal:16-sm61-test`, default-backend Qwen3.6-35B-A3B TP=8) and residual risks |
+| [docs/pascal-target-model-feasibility.md](docs/pascal-target-model-feasibility.md) | #19 spike report: static/offline feasibility for Qwen4-35B-A3B, NemoChonk-Nano-95B-A7B and Muse-Glimmer-1.5-30B — decision table, porting surface/dependencies, offline sm_61 kernel audits, footprint and projected throughput, recommended target order and blockers |
 
 ## 6. Build, test, lint and workflow
 
@@ -736,6 +738,26 @@ environment rather than assuming a P40.
   run; greedy thinking-mode Qwen3.6 tool call hit `max_tokens=400` (length
   anomaly, not correctness); optional native stride-aware
   `reshape_and_cache` perf follow-up.
+
+**Target model feasibility (#19):**
+
+- Report: [docs/pascal-target-model-feasibility.md](docs/pascal-target-model-feasibility.md).
+  Static/offline evidence only (no model ported and no new hardware runs;
+  measured constants come from #18/#17/#16); upstream snapshots are late-2026
+  against the fork's frozen ~March-2026 base.
+- **None of the three targets is ready to port today.** Recommended order:
+  **Muse-Glimmer-1.5-30B** first (smallest port ~3.0–3.1k LOC, no new kernels,
+  SWA path already fixed in #16; needs a transformers vendor-vs-lift decision
+  and a W4A16 TP=8 measurement), **Qwen4-35B-A3B** second (gated on #15 P1
+  block-FP8→FP16, QSA FP16 adaptation and the PLE runner/model-state path),
+  **NemoChonk-Nano-95B-A7B** last (three decoupled spikes first; narrow 8–12 GB
+  UVA expert offload, projected ≤~0.5 tok/s). Qwen3.6-35B-A3B (measured
+  1.528 tok/s TP=8) remains the validated baseline.
+- Key blockers: `transformers` pin `<5` vs Qwen4 ≥5.16.1/≥5.18 and
+  Muse-Glimmer ≥5.15; no FP8 on sm_61 (Qwen4 QSA hard-BF16, NemoChonk FP8
+  `e4m3fn` kernels, DeepGEMM-only DSA indexer, `amd-quark` MXFP4 dequant);
+  Qwen4 QSA prefill tile 98,304 B > 48 KiB and PLE 20.48 GB pinned host;
+  NemoChonk 63.28 GB checkpoint needing 8–12 GB narrow offload.
 
 **Build/run gotchas:**
 
