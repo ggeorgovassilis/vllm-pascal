@@ -10,8 +10,8 @@ otherwise.
 
 The fork base is `main` `1ca5c56a3` (frozen upstream base `5d6aae457`, ~March
 2026, plus the #2/#6-#18 patches). The upstream snapshots inspected are
-late-2026 (Qwen4 `#71659` merged 2026-12-04, NemoChonk `#75326` merged
-2026-12-18, Muse-Glimmer `#75696` merged 2026-12-21; Qwen4 kernel audit against
+late-2026 (Qwen4 `vllm-project/vllm#71659` merged 2026-12-04, NemoChonk `vllm-project/vllm#75326` merged
+2026-12-18, Muse-Glimmer `vllm-project/vllm#75696` merged 2026-12-21; Qwen4 kernel audit against
 upstream `main` `1833ee21eb`), so every porting estimate is a **lower bound**
 for the drift between the fork and the late-2026 upstream.
 
@@ -52,18 +52,19 @@ explicitly follow-up work (§6).
 
 | Model | Upstream origin and snapshot | Notes |
 |---|---|---|
-| Qwen4-35B-A3B | Model origin `vllm-project/vllm#53896` (merged 2026-08-31, merge `e126687a9a828d513c01a07cd69f025f27d63280`, +19,425/−451, 124 files); MoE/alias/parser PR `vllm-project/vllm#71659` (merged 2026-12-04, merge `937ab3837e9b19af5e79681c800e3c2edd3920e5`, +5,437/−836, 95 files); kernel audit against upstream `main` `1833ee21ebe50955bcbb7429901e5992d9b9405e` (2026-12-04 → 2027-01-02) plus `#71748` (`c1c04896c1aa7db80c5c6d6872fdcedfa1b3a7f2`) and `#74492` (`0558379cef559515f591e0fd4b74087c09b58ad2`) | `#71659` is the Qwen4 MoE alias/CPU-side PR, **not** the model origin; upstream history for `vllm/models/qwen4_exp` has ≥100 commits 2026-08-31 → 2026-12-30 (`gh api` 100-commit page cap; latest sampled `42e9de72f3`) |
-| NemoChonk-Nano-95B-A7B | `vllm-project/vllm#75326` (merged 2026-12-18, merge `ca8a384c54e9f6dd680e9c79d8026667dd28de05`, +12,146/−50, 57 files); related `#64406` (`96ad207c2cb02c01005c1eb96db16ccba70a36bd`), `#68086` (`578be86c94a26dda09eceb00c67c7ca62deefeb0`), `#50814` (`2af05512cf94eda87b4eb51e9f1345a12337a36d`), `#62054` (`3b364baef5cd731b5e1f14ff16387feb69d01f10`); `#75967` (`28202a5c8dc844ef65bda3cfdff23170797c4e07`, 2026-12-22); rename `#75716` (`f29d4b85cbd206a23d36fe7f145f739351011f82`) | `#75967` touches **only** `vllm/models/nemotron_shortcut/**` and its tests — it is **not** a NemoChonk prerequisite (`verified (upstream)`) |
-| Muse-Glimmer-1.5-30B | `vllm-project/vllm#51655` (merged 2026-08-14, merge `6adad08767583f52eb4d2122111af0bf638ed5e6`, +4,333/−16, 21 files); `#75696` (merged 2026-12-21, merge `db427dc2d09f1f655bbf4bd5ef5b84e1c4cdd6d9`, +721/−78, 5 files); `#76099` (merged 2026-12-21, merge `5abeebdb5b181f4c625f00d58ae0cabb58c179d0`, +7/−10, 1 file); `#60823` (`19997aac51`, deletes the vendored config/processor); `#36847` (DFlash, `494636b29d`, optional) | Upstream `main` at `#75696` requires `transformers >= 5.18.0, < 5.28.0` and `huggingface_hub >= 2.6.0` |
+| Qwen4-35B-A3B | Model origin `vllm-project/vllm#53896` (merged 2026-08-31, merge `e126687a9a828d513c01a07cd69f025f27d63280`, +19,425/−451, 124 files); MoE/alias/parser PR `vllm-project/vllm#71659` (merged 2026-12-04, merge `937ab3837e9b19af5e79681c800e3c2edd3920e5`, +5,437/−836, 95 files); kernel audit against upstream `main` `1833ee21ebe50955bcbb7429901e5992d9b9405e` (2026-12-04 → 2027-01-02) plus `vllm-project/vllm#71748` (`c1c04896c1aa7db80c5c6d6872fdcedfa1b3a7f2`) and `vllm-project/vllm#74492` (`0558379cef559515f591e0fd4b74087c09b58ad2`) | `vllm-project/vllm#71659` is the Qwen4 MoE alias/CPU-side PR, **not** the model origin; upstream history for `vllm/models/qwen4_exp` has ≥100 commits 2026-08-31 → 2026-12-30 (`gh api` 100-commit page cap; latest sampled `42e9de72f3`) |
+| NemoChonk-Nano-95B-A7B | `vllm-project/vllm#75326` (merged 2026-12-18, merge `ca8a384c54e9f6dd680e9c79d8026667dd28de05`, +12,146/−50, 57 files); related `vllm-project/vllm#64406` (`96ad207c2cb02c01005c1eb96db16ccba70a36bd`), `vllm-project/vllm#68086` (`578be86c94a26dda09eceb00c67c7ca62deefeb0`), `vllm-project/vllm#50814` (`2af05512cf94eda87b4eb51e9f1345a12337a36d`), `vllm-project/vllm#62054` (`3b364baef5cd731b5e1f14ff16387feb69d01f10`); `vllm-project/vllm#75967` (`28202a5c8dc844ef65bda3cfdff23170797c4e07`, 2026-12-22); rename `vllm-project/vllm#75716` (`f29d4b85cbd206a23d36fe7f145f739351011f82`) | `vllm-project/vllm#75967` touches **only** `vllm/models/nemotron_shortcut/**` and its tests — it is **not** a NemoChonk prerequisite (`verified (upstream)`) |
+| Muse-Glimmer-1.5-30B | `vllm-project/vllm#51655` (merged 2026-08-14, merge `6adad08767583f52eb4d2122111af0bf638ed5e6`, +4,333/−16, 21 files); `vllm-project/vllm#75696` (merged 2026-12-21, merge `db427dc2d09f1f655bbf4bd5ef5b84e1c4cdd6d9`, +721/−78, 5 files); `vllm-project/vllm#76099` (merged 2026-12-21, merge `5abeebdb5b181f4c625f00d58ae0cabb58c179d0`, +7/−10, 1 file); `vllm-project/vllm#60823` (`19997aac51`, deletes the vendored config/processor); `vllm-project/vllm#36847` (DFlash, `494636b29d`, optional) | Upstream `main` at `vllm-project/vllm#75696` requires `transformers >= 5.18.0, < 5.28.0` and `huggingface_hub >= 2.6.0` |
 
 Fork pin status (`verified (local)`): `requirements/common.txt:10` is
 `transformers >= 4.56.0, < 5`; `mistral_common >= 1.9.1` (test pin 1.9.1) for
 NemoChonk. The fork has no `vllm/models/` tree, no Rust crate and no
 `vllm/third_party/flash_linear_attention`.
 
-Citation convention: unqualified `#<N>` references to `vllm-project/vllm` PRs
-are shorthand for `vllm-project/vllm#<N>` (the three origin/alias PRs are
-written in full in §1.3 and §8); `#13`–`#19` reference `vllm-pascal` issues.
+Citation convention: upstream PR references are fully qualified as
+`vllm-project/vllm#<N>` (and `huggingface/transformers#<N>` for the
+transformers PRs); bare `#<N>` references in this report are `vllm-pascal`
+issues (fork tickets such as `#13`–`#19`).
 
 ### 1.4 Verification commands
 
@@ -149,9 +150,9 @@ measured `sm_61` throughput** — every tok/s number in this table is
 
 | Model | Porting effort (files/LOC/deps) | `sm_61` kernel / attention risk (concrete blockers/guards) | VRAM / RAM / NVMe footprint | Projected decode tok/s (8× P104-100) | Verdict / blockers / next step |
 |---|---|---|---|---|---|
-| **Qwen4-35B-A3B** (`Qwen4MoeForConditionalGeneration` / `qwen4_exp`) | **High.** Upstream tree at `#71659` is 49 files / 23,328 LOC (non-AMD 35 / 16,156; minimal core 24–25 / 12.2–12.7k); origin `#53896` + ≥100 commits; full port estimate **~60–85 files touched, ~19k–26k new/adapted LOC** (excl. tests/docs/AMD/XPU/Rust and the new dequant path); +parsers 11 files/~3.9k (or minimal ~0.2–0.5k); +tests ~10–12k. Deps: `transformers >= 5.16.1` (`>= 5.18.0` after `#71846`) vs fork `< 5`; missing V2 `mamba_hybrid` model-state / PLE ngram runner path, `mamba/gdn/`, PLE short-conv backend, `CircularBufferManager` sparse KV, `config/engram.py`; tiktoken remote-code tokenizer + absent parser-engine/Rust | **High.** No upstream FP16 QSA path: hard BF16 checks (`qsa.py:436-438,728`; `qsa_indexer.py:112-113`), BF16 raw key cache, hard-coded `tl.bfloat16` rounding in `qsa_prepare`. `verified (sm_61, offline)`: indexer fails ptxas on `evict_first` (all configs), post-`#74492` prefill tile **98,304 B > 49,152 B** (fits at `TILE_R=8`/warps 8 = 49,152 B or `TILE_R=16, BLOCK_N=32` = 49,152 B); main split-K `BLOCK_N=64` 67,584–73,728 B (fits `BLOCK_N=32` = 34,816–40,960 B, warps≥4 removes spills); `qsa_prepare` FP8 fails (`fp8e4nv`); FP8/NVFP4/FlashInfer kernels fail or are SM100-gated; CUDA `.cu` blockers `__grid_constant__` (`csrc/qwen4_exp/*`) and `cp.async` (`csrc/gdn/fused_gdn_decode_kernel.cu`); HC/PLE/GDN Triton fit (max 16,384 B) | (a) FP8 body resident **36.96 GiB** + KV ~0.66 GiB @8K / ~10.6 GiB @128K, PLE **19.07 GiB** pinned host, **60.16 GB** checkpoint on SATA; (b) INT4 experts ~21.6 GiB body + same PLE; (c) body+PLE host = 56.0 GiB → no-go on 62 GiB host; (d) FP16-at-load 113.65–120.31 GB → no-go. No NVMe | (a) **~0.4–1.1** (central 0.6–0.8; 4K TTFT 27–80 s); (b) **~0.8–1.4** (central 1.0–1.2; 4K TTFT 18–40 s); (c) theoretical 0.4–0.8 pinned / 0.15–0.4 pageable, **host no-go**; (d) ~0.01 (SATA stream) **no-go**. All **(projected)**, anchored to measured Qwen3.6 1.528 tok/s | **No-go today; defer, conditional prototype-first.** Gates: #15 P1 block-FP8→FP16 (or P3 INT4 requant + validated W4A16 MoE E2E), minimal language-only port, PLE runner/model-state path, QSA/indexer FP16 adaptation + 48 KiB/evict guards. Highest strategic fit (3B active MoE) but highest porting cost |
-| **NemoChonk-Nano-95B-A7B** (Mistral 5, `mistral_large5` / `mistral5`) | **Medium-high.** `#75326` +12,146/−50 / 57 files (includes SM100-only CuTeDSL/FlashInfer, MTP, SP/AR, tests); text-only no-MTP/no-SP/no-FP8/no-CuTeDSL **~7.9–8.3k LOC / ~25 files**; with adapted tests/recipes ~8.5–9.6k. Deps: `mistral_common >= 1.13.0` (fork 1.9.1; checkpoint `tekken.json` v15); upstream `transformers >= 5.18.0, < 5.28.0` with `PreTrainedConfig` vs fork 4.x `PretrainedConfig`; fork-side pure-torch MXFP4 dequant, routed-only emulation MoE, `CLAMPED_RELU2_NO_MUL` activation, tokenizer adaptation; missing `mamba/gdn/base.py`, `mamba/checkpoint.py`, `kimi_k3.dsa_cache`, `kv_cache_layout.py`, `SparseCacheRole`, `SelfAddressedMLASpec`, `third_party/flash_linear_attention`; `#75967` is **not** a prerequisite | **High.** `verified (sm_61, offline)` 187 rows: 127 fit, 26 over, 34 compile errors. Shipped sparse-MQA BF16 tile `BLOCK_N=64`/head_dim 256 = **81,920–131,072 B** (fitting guard `BLOCK_N=16`, warps 8, `BLOCK_H≤32` → 32,768/49,152 B; `BLOCK_N=8` fails); FP8 `e4m3fn` kernels fail IR (`fp8e4nv` unsupported) incl. indexer FP8 and MXFP8 wide residual; **DSA indexer requires DeepGEMM** on CUDA (no fallback); GDP split-K `.acq_rel` requires sm_70 (bypass via FLA or `SPLIT_K=1, BLOCK_K=64` = 32,768 B); PDL `griddepcontrol` requires sm_90 (fork has no `is_arch_support_pdl`); fork `fused_moe_kernel` fits 32,768 B but spills REG 32 / STACK 2,800–10,696 B; `MistralLarge5QuantConfig` floor 90 / BF16-only; fork `Mxfp4MoEMethod` picks MARLIN on CC 6.1 (needs CC≥75) | Checkpoint **63.284 GB** (58.94 GiB): routed experts **49.627 GB** (main 47.916 + MTP 1.711), non-expert text-only 10.151 GB, vision 3.339 GB; per rank TP=8: non-expert 1.586 GB + experts 5.990 GB = **7.576 GB/rank > 7.4–7.8 GB usable** → **8–12 GB narrow offload** needed; all-expert 49.6 GB = 46.24 GiB pinned > ≤25 GB budget, prefetch 2× ~92.5 GiB impossible; SATA-only → no disk streaming | **~0.33–0.52** with narrow 8–12 GB UVA offload (planning ≤0.5, central ~0.4); prefetch narrow 0.18–0.29; prefetch all 0.08–0.09; TP=1 ~0.07–0.08; #18 ≤1.5 tok/s is PCIe-only before compute. All **(projected)** | **Defer / conditional no-go today.** Three decoupled spikes first: (i) pure-torch/Triton routed-only MXFP4 dedup+dequant + fork fused-MoE; (ii) FP16 sparse-MQA + non-FP8, DeepGEMM-free indexer; (iii) 48 KiB audit of GDP/wide-residual/MoE shapes + PDL guard. Then ~8–10k LOC port + narrow UVA offload at TP=8. Text-only (`--language-model-only`) only; lowest projected throughput |
-| **Muse-Glimmer-1.5-30B** (dense 29.78B, 52 layers: 39 SWA + 13 global) | **Low-medium.** `#51655` + `#75696` (+ `#76099` trivial): model path **~3.0–3.1k LOC / ~7 files** (75696 model 1,981 L + vendored 51655 config 389 + processor 582 + registrations ~22 + ~50–100 fork adaptation lines); + parsers ≈4.0k; +tests ≈5.0k; +DFlash (`#36847`) ≈6.6k. Hard dep: `transformers >= 5.15` (`MuseGlimmerConfig/Processor`; fork `<5`) → **Option B** vendor the 51655 config+processor (971 L) on 4.x (medium risk, contained) or **Option A** lift pin to ≥5.18 (fork-wide migration; `#45161` 19 files + `#58550`-era drift ~218 files, high risk). Six fork API gaps (§5.2). Non-JSON ATEM/channel parsers (`#51655`, 501+327 L) | **Low.** No new Triton/CUDA kernels in the 1.5 model path (`verified (upstream)`: no `@triton.jit`/`custom_op` in `muse_glimmer.py`). SWA(2048) routes through the #16-fixed `CUDA_PAGED_ATTN` path; for these shapes the #16-audited tile sizes are prefill `(64,32)` = 49,152 B, decode 16,384–24,576 B, `TRITON_ATTN` tile 32/16 (derived from the fork's existing kernels; no new compile needed); iRoPE (SWA RoPE + global NoPE, NEOX), weightless QK-norm, `GemmaRMSNorm`, `get_rope(rope_parameters)` compatible; per-head sigmoid gate is one extra GEMM/layer (1.42B params); vision = `TORCH_SDPA`; no ALiBi; 2 KV groups supported | FP16 full 59.55 GB (not resident at util 0.90; marginal at 0.95); **FP16 LM-only 55.71 GB** (marginal 0.90, workable 0.95 with short context; `--language-model-only` drops 3.84 GB vision); community **W4A16 22.20–22.31 GB** (2.78–2.79 GB/GPU; LM-only 18.36–18.47 GB) resident with ample KV; KV 26,624 B/token/rank at TP=8 (4× KV replication), 104 MiB/rank @4K; host-pinned offload ≤~12 GB with 2× prefetch ≈24 GB; no NVMe | FP16 LM-only resident **≈5–8** (TPOT 0.13–0.20 s, **(projected)**, marginal fit); W4A16 resident **0.3–1 unproven** (only sm_61 WNA16 datum ≈0.66 s/token on 1.1B; resident-GEMM upper bound 16–46 only if Exllama overhead absent); 8–12 GB Prefetch **≈0.3–0.75**; full dense offload 0.07–0.12; prefill 4K **≈1.5–5 min (projected)** | **Do not port yet; first candidate after two bounded prerequisites.** (1) Pick transformers Option B vs A (Option A needs its own ticket); (2) measure the decoupled W4A16/FP16 TP=8 throughput. Then port the ~3k LOC model path and run one TP=8 measurement (`Firworks`/`diyarcelik` symmetric compressed-tensors W4A16). No AWQ-format checkpoint exists; GPTQ 4-bit `gptq_gemm` flagged buggy; official INT4/NVFP4 formats unsupported |
+| **Qwen4-35B-A3B** (`Qwen4MoeForConditionalGeneration` / `qwen4_exp`) | **High.** Upstream tree at `vllm-project/vllm#71659` is 49 files / 23,328 LOC (non-AMD 35 / 16,156; minimal core 24–25 / 12.2–12.7k); origin `vllm-project/vllm#53896` + ≥100 commits; full port estimate **~60–85 files touched, ~19k–26k new/adapted LOC** (excl. tests/docs/AMD/XPU/Rust and the new dequant path); +parsers 11 files/~3.9k (or minimal ~0.2–0.5k); +tests ~10–12k. Deps: `transformers >= 5.16.1` (`>= 5.18.0` after `vllm-project/vllm#71846`) vs fork `< 5`; missing V2 `mamba_hybrid` model-state / PLE ngram runner path, `mamba/gdn/`, PLE short-conv backend, `CircularBufferManager` sparse KV, `config/engram.py`; tiktoken remote-code tokenizer + absent parser-engine/Rust | **High.** No upstream FP16 QSA path: hard BF16 checks (`qsa.py:436-438,728`; `qsa_indexer.py:112-113`), BF16 raw key cache, hard-coded `tl.bfloat16` rounding in `qsa_prepare`. `verified (sm_61, offline)`: indexer fails ptxas on `evict_first` (all configs), post-`vllm-project/vllm#74492` prefill tile **98,304 B > 49,152 B** (fits at `TILE_R=8`/warps 8 = 49,152 B or `TILE_R=16, BLOCK_N=32` = 49,152 B); main split-K `BLOCK_N=64` 67,584–73,728 B (fits `BLOCK_N=32` = 34,816–40,960 B, warps≥4 removes spills); `qsa_prepare` FP8 fails (`fp8e4nv`); FP8/NVFP4/FlashInfer kernels fail or are SM100-gated; CUDA `.cu` blockers `__grid_constant__` (`csrc/qwen4_exp/*`) and `cp.async` (`csrc/gdn/fused_gdn_decode_kernel.cu`); HC/PLE/GDN Triton fit (max 16,384 B) | (a) FP8 body resident **36.96 GiB** + KV ~0.66 GiB @8K / ~10.6 GiB @128K, PLE **19.07 GiB** pinned host, **60.16 GB** checkpoint on SATA; (b) INT4 experts ~21.6 GiB body + same PLE; (c) body+PLE host = 56.0 GiB → no-go on 62 GiB host; (d) FP16-at-load 113.65–120.31 GB → no-go. No NVMe | (a) **~0.4–1.1** (central 0.6–0.8; 4K TTFT 27–80 s); (b) **~0.8–1.4** (central 1.0–1.2; 4K TTFT 18–40 s); (c) theoretical 0.4–0.8 pinned / 0.15–0.4 pageable, **host no-go**; (d) ~0.01 (SATA stream) **no-go**. All **(projected)**, anchored to measured Qwen3.6 1.528 tok/s | **No-go today; defer, conditional prototype-first.** Gates: #15 P1 block-FP8→FP16 (or P3 INT4 requant + validated W4A16 MoE E2E), minimal language-only port, PLE runner/model-state path, QSA/indexer FP16 adaptation + 48 KiB/evict guards. Highest strategic fit (3B active MoE) but highest porting cost |
+| **NemoChonk-Nano-95B-A7B** (Mistral 5, `mistral_large5` / `mistral5`) | **Medium-high.** `vllm-project/vllm#75326` +12,146/−50 / 57 files (includes SM100-only CuTeDSL/FlashInfer, MTP, SP/AR, tests); text-only no-MTP/no-SP/no-FP8/no-CuTeDSL **~7.9–8.3k LOC / ~25 files**; with adapted tests/recipes ~8.5–9.6k. Deps: `mistral_common >= 1.13.0` (fork 1.9.1; checkpoint `tekken.json` v15); upstream `transformers >= 5.18.0, < 5.28.0` with `PreTrainedConfig` vs fork 4.x `PretrainedConfig`; fork-side pure-torch MXFP4 dequant, routed-only emulation MoE, `CLAMPED_RELU2_NO_MUL` activation, tokenizer adaptation; missing `mamba/gdn/base.py`, `mamba/checkpoint.py`, `kimi_k3.dsa_cache`, `kv_cache_layout.py`, `SparseCacheRole`, `SelfAddressedMLASpec`, `third_party/flash_linear_attention`; `vllm-project/vllm#75967` is **not** a prerequisite | **High.** `verified (sm_61, offline)` 187 rows: 127 fit, 26 over, 34 compile errors. Shipped sparse-MQA BF16 tile `BLOCK_N=64`/head_dim 256 = **81,920–131,072 B** (fitting guard `BLOCK_N=16`, warps 8, `BLOCK_H≤32` → 32,768/49,152 B; `BLOCK_N=8` fails); FP8 `e4m3fn` kernels fail IR (`fp8e4nv` unsupported) incl. indexer FP8 and MXFP8 wide residual; **DSA indexer requires DeepGEMM** on CUDA (no fallback); GDP split-K `.acq_rel` requires sm_70 (bypass via FLA or `SPLIT_K=1, BLOCK_K=64` = 32,768 B); PDL `griddepcontrol` requires sm_90 (fork has no `is_arch_support_pdl`); fork `fused_moe_kernel` fits 32,768 B but spills REG 32 / STACK 2,800–10,696 B; `MistralLarge5QuantConfig` floor 90 / BF16-only; fork `Mxfp4MoEMethod` picks MARLIN on CC 6.1 (needs CC≥75) | Checkpoint **63.284 GB** (58.94 GiB): routed experts **49.627 GB** (main 47.916 + MTP 1.711), non-expert text-only 10.151 GB, vision 3.339 GB; per rank TP=8: non-expert 1.586 GB + experts 5.990 GB = **7.576 GB/rank > 7.4–7.8 GB usable** → **8–12 GB narrow offload** needed; all-expert 49.6 GB = 46.24 GiB pinned > ≤25 GB budget, prefetch 2× ~92.5 GiB impossible; SATA-only → no disk streaming | **~0.33–0.52** with narrow 8–12 GB UVA offload (planning ≤0.5, central ~0.4); prefetch narrow 0.18–0.29; prefetch all 0.08–0.09; TP=1 ~0.07–0.08; #18 ≤1.5 tok/s is PCIe-only before compute. All **(projected)** | **Defer / conditional no-go today.** Three decoupled spikes first: (i) pure-torch/Triton routed-only MXFP4 dedup+dequant + fork fused-MoE; (ii) FP16 sparse-MQA + non-FP8, DeepGEMM-free indexer; (iii) 48 KiB audit of GDP/wide-residual/MoE shapes + PDL guard. Then ~8–10k LOC port + narrow UVA offload at TP=8. Text-only (`--language-model-only`) only; lowest projected throughput |
+| **Muse-Glimmer-1.5-30B** (dense 29.78B, 52 layers: 39 SWA + 13 global) | **Low-medium.** `vllm-project/vllm#51655` + `vllm-project/vllm#75696` (+ `vllm-project/vllm#76099` trivial): model path **~3.0–3.1k LOC / ~7 files** (75696 model 1,981 L + vendored 51655 config 389 + processor 582 + registrations ~22 + ~50–100 fork adaptation lines); + parsers ≈4.0k; +tests ≈5.0k; +DFlash (`vllm-project/vllm#36847`) ≈6.6k. Hard dep: `transformers >= 5.15` (`MuseGlimmerConfig/Processor`; fork `<5`) → **Option B** vendor the 51655 config+processor (971 L) on 4.x (medium risk, contained) or **Option A** lift pin to ≥5.18 (fork-wide migration; `vllm-project/vllm#45161` 19 files + `vllm-project/vllm#58550`-era drift ~218 files, high risk). Six fork API gaps (§5.2). Non-JSON ATEM/channel parsers (`vllm-project/vllm#51655`, 501+327 L) | **Low.** No new Triton/CUDA kernels in the 1.5 model path (`verified (upstream)`: no `@triton.jit`/`custom_op` in `muse_glimmer.py`). SWA(2048) routes through the #16-fixed `CUDA_PAGED_ATTN` path; for these shapes the #16-audited tile sizes are prefill `(64,32)` = 49,152 B, decode 16,384–24,576 B, `TRITON_ATTN` tile 32/16 (derived from the fork's existing kernels; no new compile needed); iRoPE (SWA RoPE + global NoPE, NEOX), weightless QK-norm, `GemmaRMSNorm`, `get_rope(rope_parameters)` compatible; per-head sigmoid gate is one extra GEMM/layer (1.42B params); vision = `TORCH_SDPA`; no ALiBi; 2 KV groups supported | FP16 full 59.55 GB (not resident at util 0.90; marginal at 0.95); **FP16 LM-only 55.71 GB** (marginal 0.90, workable 0.95 with short context; `--language-model-only` drops 3.84 GB vision); community **W4A16 22.20–22.31 GB** (2.78–2.79 GB/GPU; LM-only 18.36–18.47 GB) resident with ample KV; KV 26,624 B/token/rank at TP=8 (4× KV replication), 104 MiB/rank @4K; host-pinned offload ≤~12 GB with 2× prefetch ≈24 GB; no NVMe | FP16 LM-only resident **≈5–8** (TPOT 0.13–0.20 s, **(projected)**, marginal fit); W4A16 resident **0.3–1 unproven** (only sm_61 WNA16 datum ≈0.66 s/token on 1.1B; resident-GEMM upper bound 16–46 only if Exllama overhead absent); 8–12 GB Prefetch **≈0.3–0.75**; full dense offload 0.07–0.12; prefill 4K **≈1.5–5 min (projected)** | **Do not port yet; first candidate after two bounded prerequisites.** (1) Pick transformers Option B vs A (Option A needs its own ticket); (2) measure the decoupled W4A16/FP16 TP=8 throughput. Then port the ~3k LOC model path and run one TP=8 measurement (`Firworks`/`diyarcelik` symmetric compressed-tensors W4A16). No AWQ-format checkpoint exists; GPTQ 4-bit `gptq_gemm` flagged buggy; official INT4/NVFP4 formats unsupported |
 
 Reading the table: **none of the three targets is ready to port today** and
 none has a measured throughput; all projected numbers are lower-confidence
@@ -205,18 +206,18 @@ last modified 2026-12-08):
 
 ### 3.2 True porting surface and dependencies
 
-`#71659` is **not** the model's origin (`verified (upstream)`): the
+`vllm-project/vllm#71659` is **not** the model's origin (`verified (upstream)`): the
 implementation entered upstream with `vllm-project/vllm#53896` (`[Model]
 Support Qwen3.8-Flash-Next`, merged 2026-08-31, merge `e126687a9a`, +19,425/−451,
 124 files), whose first 100-entry file list already includes ≥25 files / +9,341
 lines under `vllm/models/qwen4_exp/`. The tree grew to **49 Python files /
-23,328 LOC at `#71659`** (non-AMD 35 files / 16,156 LOC; AMD 14 / 7,172
+23,328 LOC at `vllm-project/vllm#71659`** (non-AMD 35 files / 16,156 LOC; AMD 14 / 7,172
 excluded), and the directory has ≥100 commits through 2026-12-30. Porting only
-`#71659` would not give a runnable model.
+`vllm-project/vllm#71659` would not give a runnable model.
 
-Porting estimate (method: file/LOC counts from the `#71659` tree with `wc -l`;
+Porting estimate (method: file/LOC counts from the `vllm-project/vllm#71659` tree with `wc -l`;
 PR diffs from `gh pr diff`; fork gaps by grep/import resolution at
-`1ca5c56a3`; excludes AMD, XPU `#71866`/`#71939`, CPU/CI `#75287`, tests, docs
+`1ca5c56a3`; excludes AMD, XPU `vllm-project/vllm#71866`/`vllm-project/vllm#71939`, CPU/CI `vllm-project/vllm#75287`, tests, docs
 and Rust):
 
 - **Model code only:** full CUDA/common tree 35 files / 16,156 LOC; minimal core
@@ -239,11 +240,11 @@ and Rust):
   parser ~0.2–0.5k LOC reusing the fork's `qwen3_coder`/`qwen3` parsers
   (unverified parity); with upstream tests add ~10k–12k LOC.
 - **Dependencies:** `transformers >= 5.16.1` needed for the Qwen4Exp config
-  classes, `>= 5.18.0` after `#71846` (which also renames the layer type
+  classes, `>= 5.18.0` after `vllm-project/vllm#71846` (which also renames the layer type
   `qwen_sparse_attention` → `indexed_attention`); the fork pins `>= 4.56.0,
   < 5` (`requirements/common.txt:10`). The upstream adapter maps
   `qwen4_moe` → `qwen4_exp`; the fork's `ModelConfig` has no Qwen4 support.
-  No Rust crate exists in the fork (upstream `#71659` adds 22 Rust files), so
+  No Rust crate exists in the fork (upstream `vllm-project/vllm#71659` adds 22 Rust files), so
   the native tiktoken renderer/parser is unavailable. Tokenizer is
   `Qwen4Tokenizer`, tiktoken remote-code, `trust_remote_code=True`; the
   checkpoint ships `tokenizer-compat/` fast-tokenizer assets (unverified with
@@ -259,9 +260,9 @@ and Rust):
   `gpu_model_runner.py` has no `ngram_context`/`query_start_loc` kwargs. A port
   must port the V2 model-state/mamba-hybrid path or add equivalent PLE state to
   MRV1.
-- **Optional/pruned upstream code:** XPU `#71866`/`#71939` and CPU `#75287` are
-  excluded; `#59958` PLE disk offload is a no-go on SATA-only `frankenrig`
-  (#18 §5.2); `#62847` host staging is the fallback for hosts without UVA but
+- **Optional/pruned upstream code:** XPU `vllm-project/vllm#71866`/`vllm-project/vllm#71939` and CPU `vllm-project/vllm#75287` are
+  excluded; `vllm-project/vllm#59958` PLE disk offload is a no-go on SATA-only `frankenrig`
+  (#18 §5.2); `vllm-project/vllm#62847` host staging is the fallback for hosts without UVA but
   UVA is present on `sm_61` (#18 §2.2/§6.1), so the pinned-UVA PLE backend is
   the target path; MTP and vision are optional for first validation.
 
@@ -271,7 +272,7 @@ The offline sweep compiled **302 Triton rows** (297 main-sweep rows + 5 PLE
 lookup rows) for `GPUTarget("cuda", 61, 32)`; every successful row reported
 `.target sm_61`. **8 rows were expected failures** (FP8/NVFP4/Blackwell-only
 plus the unpatched `evict_first` probe) and **19 fitted-tree rows exceeded
-49,152 B** (plus 2 pre-`#74492` comparison rows).
+49,152 B** (plus 2 pre-`vllm-project/vllm#74492` comparison rows).
 
 Concrete findings and required guards:
 
@@ -280,10 +281,10 @@ Concrete findings and required guards:
   `eviction_policy="evict_first"` (`ops/qsa_indexer.py:99,215`); ptxas rejects
   it: `Modifier '.evict_first' on 'ld' requires .target sm_70 or higher`. It
   fails for all configs and must be removed/guarded below sm_70.
-- **`#74492` is not sufficient for Pascal:** after removing `evict_first`, the
+- **`vllm-project/vllm#74492` is not sufficient for Pascal:** after removing `evict_first`, the
   post-fix non-SM100 prefill config `TILE_R=32, STAGES=2, num_warps=8` uses
   **98,304 B** (7,400 B stack); pre-fix `TILE_R=64, warps=4` uses 163,840 B
-  (18,112 B stack). `#74492`'s comment targets 99 KiB, not 48 KiB. Fitting
+  (18,112 B stack). `vllm-project/vllm#74492`'s comment targets 99 KiB, not 48 KiB. Fitting
   configs on sm_61: `TILE_R=8, warps=8, BLOCK_N=64` = **49,152 B, 0 stack**
   (exact), or `TILE_R=16, BLOCK_N=32, warps=8` = **49,152 B, 0 stack**.
 - **QSA main split-K:** `BLOCK_N=64` configs (selected for `base_programs >
@@ -301,7 +302,7 @@ Concrete findings and required guards:
   ptxas (`cvt.rn.f16x2.e4m3x2` requires sm_89+); `qsa_nvfp4_triton` fails
   lowering (`fp8e4nv`, `cvt.rn.f16x2.e2m1x2` requires sm_120); the
   `_store_nvfp4` integer fallback fits (16 B) but `QSAImpl` rejects NVFP4 when
-  `cap < (8,0)`; FlashInfer prefill is gated to SM100 family; the `#71748`
+  `cap < (8,0)`; FlashInfer prefill is gated to SM100 family; the `vllm-project/vllm#71748`
   FP8-indexer gate (`qsa_indexer.py:171-177`) works as intended
   (`auto`/`bf16` on `sm_61`).
 - **Everything else fits:** HC glue ≤2,048 B, PLE ≤1,024 B (lookup 0 B),
@@ -348,10 +349,10 @@ must choose one of:
 | **(d) FP16-at-load** | **No-go** (113.65–120.31 GB > host RAM and usable VRAM; SATA stream ~116–135 s/token) | #15 §4.5; #18 §6.2 |
 
 Related upstream PRs already evaluated in #15 §3.2 remain inert/no-go on
-`sm_61`: `#64406` (OCP MX routed-only dequant, needs `amd-quark`), `#50814`
-(load-time MXFP4 dequant, `amd-quark`), `#71875` (ModelOpt W8A16_FP8),
-`#72563` (XPU Triton W4A16), `#60276` (online requant API framework absent),
-`#68171` (block-FP8→MXFP4), `#68150` (ROCm block-FP8→int4). PLE FP8 shards
+`sm_61`: `vllm-project/vllm#64406` (OCP MX routed-only dequant, needs `amd-quark`), `vllm-project/vllm#50814`
+(load-time MXFP4 dequant, `amd-quark`), `vllm-project/vllm#71875` (ModelOpt W8A16_FP8),
+`vllm-project/vllm#72563` (XPU Triton W4A16), `vllm-project/vllm#60276` (online requant API framework absent),
+`vllm-project/vllm#68171` (block-FP8→MXFP4), `vllm-project/vllm#68150` (ROCm block-FP8→int4). PLE FP8 shards
 are decoded by a small row lookup (`embeddings.to(output_dtype) *
 weight_scale`, `common/ngram_embedding.py:367-397`) rather than a GEMM, so the
 PLE table does not need the FP8 GEMM path; its FP16 lookup/dequant on `sm_61`
@@ -428,7 +429,7 @@ as the working 3B-active baseline.
   **0.936 GB/token** (trunk) / 0.969 GB/token with MTP; FP16 dequantised active
   experts = **3.523 GB/token** aggregate (0.440 GB/rank).
 - Tokenizer: `tekken.json` v15 (33.5 MB, vocab 262,144); fork pins
-  `mistral_common >= 1.9.1`, upstream `#75326` targets `>= 1.13.0`.
+  `mistral_common >= 1.9.1`, upstream `vllm-project/vllm#75326` targets `>= 1.13.0`.
 
 ### 4.2 Porting surface and dependencies
 
@@ -438,20 +439,20 @@ as the working 3B-active baseline.
   tests/recipes ~8.5–9.6k. Skipped: CuTeDSL all-reduce 1,115, FlashInfer MXFP4
   MoE/tactics 641, MTP 424, full SP/AR 923, FP8 sparse-MQA cache 113, most of
   the 1,175 test lines.
-- `#75967` is **not** a prerequisite: its 14 files are all
+- `vllm-project/vllm#75967` is **not** a prerequisite: its 14 files are all
   `vllm/models/nemotron_shortcut/**` + tests (the new `_uniform_slots_kernel`
-  is 0 B shared, 12 regs); the model's files are all from `#75326`, renamed
-  `mistral_large5/` → `mistral5/` by `#75716`.
-- Related patterns: `#64406` adds routed-only MXFP4 gathering in
-  `OCP_MXQuantizationEmulationTritonExperts`; `#68086` adds pure-Triton
+  is 0 B shared, 12 regs); the model's files are all from `vllm-project/vllm#75326`, renamed
+  `mistral_large5/` → `mistral5/` by `vllm-project/vllm#75716`.
+- Related patterns: `vllm-project/vllm#64406` adds routed-only MXFP4 gathering in
+  `OCP_MXQuantizationEmulationTritonExperts`; `vllm-project/vllm#68086` adds pure-Triton
   `_dequant_routed_mxfp4_kernel` (4,096 B) / `_rank_routed_experts_kernel`
   (2,048 B) / `_renumber_routed_experts_kernel` (0 B) that **compile and fit
   on sm_61** but are gated `is_rocm() and dtype == bfloat16` and still need
-  `amd-quark` for the OCP emulation path; `#50814` is a load-time dequant
-  switch only (also `amd-quark`); `#62054` host-resident sorted MoE is
+  `amd-quark` for the OCP emulation path; `vllm-project/vllm#50814` is a load-time dequant
+  switch only (also `amd-quark`); `vllm-project/vllm#62054` host-resident sorted MoE is
   **already adapted in the fork** (#18 §3.2, `fused_moe.py:1639-1665`,
   `:1800-1850`) and is what a narrow UVA expert offload relies on.
-- Fork prerequisites not in `#75326`'s diff: pure-torch/Triton MXFP4 dequant
+- Fork prerequisites not in `vllm-project/vllm#75326`'s diff: pure-torch/Triton MXFP4 dequant
   (fork `mxfp4_utils.py:118-130` raises `ImportError` without `amd-quark`),
   routed-only emulation MoE method on fork `FusedMoE` (no `RoutedExperts` /
   `FusedMoEFactory`), `MoEActivation.CLAMPED_RELU2_NO_MUL` +
@@ -477,7 +478,7 @@ replacement:
 | 4 | ModelOpt MXFP8 dense: `ModelOptMxFp8Config` floor 100 / BF16-only (`modelopt.py:1482-1488`), hard-coded `FLASHINFER_CUTLASS` backend (`modelopt.py:1554`) | Skip dense quantization (BF16→FP16 is higher precision than upstream's lossy MXFP8 re-quant) |
 | 5 | `isinstance(layer, RoutedExperts)` (`:53`) — fork has no `RoutedExperts` | Use `isinstance(layer, FusedMoE)` (`layer.py:275`) |
 | 6 | `Mxfp4MoEMethod` picks `MARLIN` on CC 6.1 (`mxfp4.py:109-184,157-170`); Marlin requires CC≥75 (`marlin.cu:394-395`, `marlin_utils.py:55`) | New emulation MoE method (e.g. `Mxfp4EmulationMoEMethod`) on fork `FusedMoE`: create packed U8 weights + U8 E8M0 scales (no Marlin padding), on `apply` dedup/dequant distinct routed experts to FP16, call the existing unquantized Triton `fused_experts`, scatter outputs |
-| 7 | `mxfp4` dequant depends on `amd-quark` (`mxfp4_utils.py:118-130`); no pure-torch fallback | Pure-torch/Triton E2M1×E8M0→FP16 dequant (or adapt `#68086`'s kernels to CUDA/fp16); fork's `fused_experts_impl(ocp_mx_scheme=...)` dequantises whole stacked weights (805 MB/rank/layer at TP=8) and is prohibitive |
+| 7 | `mxfp4` dequant depends on `amd-quark` (`mxfp4_utils.py:118-130`); no pure-torch fallback | Pure-torch/Triton E2M1×E8M0→FP16 dequant (or adapt `vllm-project/vllm#68086`'s kernels to CUDA/fp16); fork's `fused_experts_impl(ocp_mx_scheme=...)` dequantises whole stacked weights (805 MB/rank/layer at TP=8) and is prohibitive |
 | 8 | `Mxfp4Config` floor 80 / BF16-only (`mxfp4.py:196-206`) | Do not use for NemoChonk; keep the dedicated `mistral_large5` config with emulation method |
 | 9 | `QuantizedActivation`/`kMxfp8Dynamic` plumbing in model code (`model.py:33`, `gdp.py:21`, `sparse_mqa.py:46`, `wide_residual.py:13`, `mlp.py:7`, `moe.py:22`) — `fusion/quant_activation.py` absent | Strip; pass plain FP16 tensors; remove MXFP8 `QUANTIZE` kernel cells |
 | 10 | FlashInfer CuTeDSL MXFP4 experts/tactics — SM100/103 only | Skip |
@@ -548,7 +549,7 @@ compiled but exceeded, 34 failed to compile**; all successful rows reported
   0 B, `_sigmoid_bias_topk_kernel` 512 B (bitonic `tl.topk`, ≤256 tokens) /
   0 B (loop), wide residual non-quant 64 B, `_gdn_decode_prep_gemv_kernel`
   2,048 B (6/6 non-PDL), `_sparse_mqa_merge_kernel` 0 B,
-  `sparse_mla_index_remap_kernel` 8,192 B, and `#68086`'s three routed
+  `sparse_mla_index_remap_kernel` 8,192 B, and `vllm-project/vllm#68086`'s three routed
   dequant kernels (4,096/2,048/0 B). The **fork's** `fused_moe_kernel`
   fits 32,768 B for all 26 tested NemoChonk latent-MoE shapes but spills
   REG 32 / STACK 2,800–10,696 B/thread — the existing Qwen3.6 GPTQ-MoE path,
@@ -673,29 +674,29 @@ envelope **≤~0.5 tok/s**, central ~0.4, plausible floor 0.2.
 
 ### 5.2 Porting surface, dependencies and fork gaps
 
-Upstream: `#51655` (base 1.0, +4,333/−16 / 21 files) + `#75696` (1.5, +721/−78
-/ 5 files) + `#76099` (optional `F.rms_norm`, +7/−10 / 1 file). `#60823`
-deleted the vendored vLLM config/processor, so at `#75696` the model imports
-`transformers` classes directly (`muse_glimmer.py:48`). `#61448` fusion passes
-and `#76086`'s post-1.5 Triton decoder are optional and target the fork's
+Upstream: `vllm-project/vllm#51655` (base 1.0, +4,333/−16 / 21 files) + `vllm-project/vllm#75696` (1.5, +721/−78
+/ 5 files) + `vllm-project/vllm#76099` (optional `F.rms_norm`, +7/−10 / 1 file). `vllm-project/vllm#60823`
+deleted the vendored vLLM config/processor, so at `vllm-project/vllm#75696` the model imports
+`transformers` classes directly (`muse_glimmer.py:48`). `vllm-project/vllm#61448` fusion passes
+and `vllm-project/vllm#76086`'s post-1.5 Triton decoder are optional and target the fork's
 eager backend / absent `vllm/models/` layout.
 
 Porting estimate (`verified (upstream)` + fork edits): model path **~3.0–3.1k
 LOC / ~7 files** (75696 model 1,981 L + vendored config 389 + processor 582 +
 registrations ~22 + ~50–100 adaptation lines); + parsers ≈4.0k; + selective
-tests ≈5.0k; + DFlash (`#36847`, ~1.6k LOC / 17 files) ≈6.6k — optional.
+tests ≈5.0k; + DFlash (`vllm-project/vllm#36847`, ~1.6k LOC / 17 files) ≈6.6k — optional.
 
 `transformers` blocker and options (`verified (upstream/checkpoint)`):
 
 - `MuseGlimmerConfig`/`MuseGlimmerProcessor` first ship in **transformers
   5.15.0** (`huggingface/transformers#47867`); the fork pins `>=4.56.0, <5`;
-  upstream `#75696` requires `>= 5.18.0, < 5.28.0` (with `#71846`).
+  upstream `vllm-project/vllm#75696` requires `>= 5.18.0, < 5.28.0` (with `vllm-project/vllm#71846`).
 - **Option A — lift the pin to ≥5.18, <5.28**: removes vendoring but is a
-  fork-wide migration (`#45161` 19 files + dependency bumps
+  fork-wide migration (`vllm-project/vllm#45161` 19 files + dependency bumps
   `huggingface_hub >=2.6`, `tokenizers >=0.23.1,<0.24`, `safetensors >=0.8` +
-  `#58550` "use Transformers v5 names" drift touching 218 files). **High
+  `vllm-project/vllm#58550` "use Transformers v5 names" drift touching 218 files). **High
   risk; needs its own ticket.**
-- **Option B — vendor the `#51655` config (389 L, `Qwen3Config`/
+- **Option B — vendor the `vllm-project/vllm#51655` config (389 L, `Qwen3Config`/
   `PretrainedConfig`) and processor (582 L, `BatchFeature`/`BaseImageProcessor`/
   `ProcessorMixin`/`BaseVideoProcessor`, all present in 4.x)**, add the 1.5
   vision fields (`use_ij_pos_encoding`, `video_compression_ratio`) and
@@ -730,7 +731,7 @@ the vendored processor's old field names (`image_pixel_values`/
 `image_feature_sizes`) must be reconciled with the 1.5 model's transformers-5
 grid contract (`pixel_values`/`image_grid_thw`, video equivalents).
 
-**Non-JSON ATEM/channel parsers** (`verified (upstream)`, `#51655`/`#75696`):
+**Non-JSON ATEM/channel parsers** (`verified (upstream)`, `vllm-project/vllm#51655`/`vllm-project/vllm#75696`):
 Muse-Glimmer does **not** emit JSON tool calls and does not wrap reasoning in
 `<think>`. Assistant turns are channel-scoped text
 (`to=self`, `to=<tool>.<fn>`, `to=user`, `to=commentary`) with an XML-ish
@@ -739,14 +740,14 @@ Muse-Glimmer does **not** emit JSON tool calls and does not wrap reasoning in
 `muse_glimmer_reasoning_parser.py` (327 L) are used together, with
 `supports_required_and_named=False` (no JSON guided decoding); the reasoning
 parser is regex-based over decoded text (forces `skip_special_tokens=False`).
-The `#51655` standalone parser files import protocol modules that exist in the
-fork; the `#75696`/`#62207` generic files import
+The `vllm-project/vllm#51655` standalone parser files import protocol modules that exist in the
+fork; the `vllm-project/vllm#75696`/`vllm-project/vllm#62207` generic files import
 `vllm.entrypoints.generate.base.protocol`, which does **not** exist in the
 fork. The 1.5 delta is +12/−9 (reasoning) and +2/−2 (tool) plus the
 `commentary` recipient. Parser ports are recommended for parity but optional
 for plain text generation.
 
-**DFlash spec decode** (`#36847`, `vllm/v1/spec_decode/dflash.py` 282 L +
+**DFlash spec decode** (`vllm-project/vllm#36847`, `vllm/v1/spec_decode/dflash.py` 282 L +
 `qwen3_dflash.py` 619 L + plumbing, ~1,577 lines / 17 files) is absent in the
 fork; optional and not needed for a first serving port.
 
@@ -766,7 +767,7 @@ fork; optional and not needed for a first serving port.
   `gptq_marlin` needs CC 75, and #15 did not validate GPTQ dense on sm_61;
   `apply_vllm_mapper` only remaps `modules_in_block_to_quantize`. Lower
   confidence than compressed-tensors.
-- **Online NVFP4→W4A16 requant (`#60276`):** the online framework
+- **Online NVFP4→W4A16 requant (`vllm-project/vllm#60276`):** the online framework
   (`quantization/online/`, `vllm/config/quantization.py`) is absent in the
   fork and NVFP4 sources are ModelOpt/Quark (gates 75/89); **no-go on this
   tree** (#15 §3.2).
@@ -783,7 +784,7 @@ fork; optional and not needed for a first serving port.
   (ModelOpt floors 89/75; block-FP8 needs #15's new dequant path); no-go
   today. GGUF/MLX/EXL3 are wrong engine formats.
 - **KV quantization:** `kv_cache_dtype` fp8 is rejected below CC 8.9
-  (`platforms/cuda.py:213-231`); the `#75696` PR body's `--cache-type-k-swa`/
+  (`platforms/cuda.py:213-231`); the `vllm-project/vllm#75696` PR body's `--cache-type-k-swa`/
   `--cache-type-v-swa` flags are not in the merged code (they do not exist in
   `vllm/config/cache.py`/`arg_utils.py` at `db427dc2d`) and are out of scope.
 
@@ -965,8 +966,8 @@ favourable.
 ### 6.2 Cross-cutting follow-up work and tickets
 
 1. **Transformers strategy decision (Muse-Glimmer; also Qwen4).** Choose Option
-   B (vendor the `#51655` config+processor, ~971 L, stay on 4.x) or Option A
-   (lift to ≥5.18; ~19-file `#45161` + dependency bumps + 218-file `#58550`-era
+   B (vendor the `vllm-project/vllm#51655` config+processor, ~971 L, stay on 4.x) or Option A
+   (lift to ≥5.18; ~19-file `vllm-project/vllm#45161` + dependency bumps + 218-file `vllm-project/vllm#58550`-era
    drift, needs its own migration ticket). Muse-Glimmer cannot be ported
    without this decision; Qwen4 additionally needs ≥5.16.1/≥5.18 config classes.
 2. **Decoupled W4A16/FP16 TP=8 throughput benchmark on `sm_61`.** Measure the
@@ -985,7 +986,7 @@ favourable.
    adapt QSA/indexer/prepare to FP16, and apply the §3.3 tile/`evict_first`/
    `BLOCK_N`/`__grid_constant__`/`cp.async` guards.
 5. **NemoChonk three decoupled spikes.** (i) pure-torch/Triton routed-only
-   MXFP4 dedup+dequant + fork `fused_experts` (adapt `#68086`/`#64406` to
+   MXFP4 dedup+dequant + fork `fused_experts` (adapt `vllm-project/vllm#68086`/`vllm-project/vllm#64406` to
    CUDA/fp16; also replaces `amd-quark`); (ii) FP16 sparse-MQA + non-FP8,
    DeepGEMM-free indexer prototype (48 KiB tile `BLOCK_N=16`, `BLOCK_H≤32`,
    warps 8); (iii) 48 KiB audit of GDP decode-prep/wide-residual/MoE new shapes
@@ -998,7 +999,7 @@ favourable.
 7. **Muse-Glimmer port + single measurement (if prerequisites pass).** Port
    the model path under Option B, add the six API adaptations and the
    standalone ATEM/channel parsers, then run the one TP=8 W4A16 measurement;
-   defer DFlash (`#36847`) and the `#76086` Triton decoder.
+   defer DFlash (`vllm-project/vllm#36847`) and the `vllm-project/vllm#76086` Triton decoder.
 8. **Deferred/optional evaluations:** Muse-Glimmer official `fractional_q4`
    (new quant method; memory-best 16.02 GB), Qwen4 MTP/vision, NemoChonk MTP
    (1.711 GB experts) and Flash-422B-A24B (out of scope).
@@ -1018,7 +1019,7 @@ favourable.
   between them and any 2027 upstream changes could enlarge the porting
   estimates.
 - **Transformers option A scope is unbounded in this spike.** The v5 migration
-  (`#45161`, `#58550`-era drift) was counted but not ported or tested; it may
+  (`vllm-project/vllm#45161`, `vllm-project/vllm#58550`-era drift) was counted but not ported or tested; it may
   surface runtime API changes (compile backend, tokenizer, multimodal
   processors) needing a full `sm_61` regression pass.
 - **W4A16/GPTQ throughput at 29.6B / 52 layers is unmeasured.** The only
@@ -1048,7 +1049,7 @@ favourable.
   runtime extents (e.g. expert count E=8) for CPU-only allocation.
 - **Muse-Glimmer unknowns:** Option B processor/grid-thw field contract, the
   six fork API adaptations, the W4A16 throughput, and `huggingface/
-  transformers#52262` still open for 1.5 vision/video (the 1.5 workarounds
+  transformersvllm-project/vllm#52262` still open for 1.5 vision/video (the 1.5 workarounds
   live in vLLM's `_call_hf_processor`).
 - **Qwen4 kernel sweep provenance:** the Triton harness used
   `vllm-pascal:5-sm61` with torch 2.10.0+cu129 (CPU-only) and `nvcc` from the
@@ -1064,14 +1065,14 @@ favourable.
 
 | Topic | Where / value |
 |---|---|
-| Qwen4 upstream | `vllm-project/vllm#53896` merge `e126687a9a828d513c01a07cd69f025f27d63280`; `#71659` merge `937ab3837e9b19af5e79681c800e3c2edd3920e5`; `#71748` `c1c04896c1aa7db80c5c6d6872fdcedfa1b3a7f2`; `#74492` `0558379cef559515f591e0fd4b74087c09b58ad2`; `#71846` `bc6b89ad68217d7efa9e9a59631aebc1a04464a5`; `#59958` `b44a48cef1c08cbdc30a0953c724f18cd434e612`; `#62847` `93873e7aca8765abf83524e27a56fac638326104`; `#71866` `f3698f2ce752070a6d31f771201b669003eed128`; `#71939` `eb9504410e3ec5adcae3a418e30089917beadf44`; `#75287` `639cb0b00624ea36480ee84b1448b0093bf01056`; kernel audit at `main` `1833ee21ebe50955bcbb7429901e5992d9b9405e` |
+| Qwen4 upstream | `vllm-project/vllm#53896` merge `e126687a9a828d513c01a07cd69f025f27d63280`; `vllm-project/vllm#71659` merge `937ab3837e9b19af5e79681c800e3c2edd3920e5`; `vllm-project/vllm#71748` `c1c04896c1aa7db80c5c6d6872fdcedfa1b3a7f2`; `vllm-project/vllm#74492` `0558379cef559515f591e0fd4b74087c09b58ad2`; `vllm-project/vllm#71846` `bc6b89ad68217d7efa9e9a59631aebc1a04464a5`; `vllm-project/vllm#59958` `b44a48cef1c08cbdc30a0953c724f18cd434e612`; `vllm-project/vllm#62847` `93873e7aca8765abf83524e27a56fac638326104`; `vllm-project/vllm#71866` `f3698f2ce752070a6d31f771201b669003eed128`; `vllm-project/vllm#71939` `eb9504410e3ec5adcae3a418e30089917beadf44`; `vllm-project/vllm#75287` `639cb0b00624ea36480ee84b1448b0093bf01056`; kernel audit at `main` `1833ee21ebe50955bcbb7429901e5992d9b9405e` |
 | Qwen4 checkpoint | `Qwen/Qwen4-35B-A3B-FP8` sha `96ea0a8503cae69ab63ba4710bce595e50d2998e`; index total 60,156,564,986 B; base `Qwen/Qwen4-35B-A3B` 113.65 GB; `config.json`, `model.safetensors.index.json`, `tokenizer_config.json`, `README-tokenizer.md` fetched from HF |
 | Qwen4 fork gaps | `requirements/common.txt:10`; `vllm/model_executor/layers/quantization/fp8.py:147-149`; `vllm/config/vllm.py:505-515`; `vllm/platforms/cuda.py:213-231`, `:538-541`; `vllm/v1/worker/gpu/model_states/__init__.py:10-18`; `vllm/envs.py:236`; `vllm/model_executor/models/registry.py:114,193-194,501-507` (no Qwen4) |
 | Qwen4 kernel audit | 302 Triton rows (8 expected failures, 19 over-limit) with `GPUTarget("cuda", 61, 32)`; nvcc `-arch=sm_61` on `csrc/qwen4_exp/*.cu` and `csrc/gdn/fused_gdn_decode_kernel.cu`; source files under `vllm/models/qwen4_exp/` at upstream `main` `1833ee21eb` |
-| NemoChonk upstream | `#75326` merge `ca8a384c54e9f6dd680e9c79d8026667dd28de05`; `#75967` merge `28202a5c8dc844ef65bda3cfdff23170797c4e07` (nemotron_shortcut only); `#75716` `f29d4b85cbd206a23d36fe7f145f739351011f82`; `#64406` `96ad207c2cb02c01005c1eb96db16ccba70a36bd`; `#68086` `578be86c94a26dda09eceb00c67c7ca62deefeb0`; `#50814` `2af05512cf94eda87b4eb51e9f1345a12337a36d`; `#62054` `3b364baef5cd731b5e1f14ff16387feb69d01f10` |
+| NemoChonk upstream | `vllm-project/vllm#75326` merge `ca8a384c54e9f6dd680e9c79d8026667dd28de05`; `vllm-project/vllm#75967` merge `28202a5c8dc844ef65bda3cfdff23170797c4e07` (nemotron_shortcut only); `vllm-project/vllm#75716` `f29d4b85cbd206a23d36fe7f145f739351011f82`; `vllm-project/vllm#64406` `96ad207c2cb02c01005c1eb96db16ccba70a36bd`; `vllm-project/vllm#68086` `578be86c94a26dda09eceb00c67c7ca62deefeb0`; `vllm-project/vllm#50814` `2af05512cf94eda87b4eb51e9f1345a12337a36d`; `vllm-project/vllm#62054` `3b364baef5cd731b5e1f14ff16387feb69d01f10` |
 | NemoChonk checkpoint | `mistralai/NemoChonk-Nano-95B-A7B-Preview` (2026-12-21); `params.json`, `consolidated.safetensors.index.json` (63,283,851,710 B), 4 safetensors headers (60,861 tensors), `tekken.json` v15 |
 | NemoChonk kernel audit | 187 Triton rows (127 fit, 26 over, 34 compile errors) with `GPUTarget("cuda", 61, 32)`; image `vllm-pascal:5-sm61` (`1e75eb5bcbb0`, Triton 3.6.0, torch 2.10.0+cu129) |
-| Muse-Glimmer upstream | `#51655` merge `6adad08767583f52eb4d2122111af0bf638ed5e6`; `#75696` merge `db427dc2d09f1f655bbf4bd5ef5b84e1c4cdd6d9`; `#76099` merge `5abeebdb5b181f4c625f00d58ae0cabb58c179d0`; `#60823` `19997aac51`; `#76086` `f84f11ae3d`; `#36847` `494636b29d`; `#45161` `18d87a87dc`; `huggingface/transformers#47867` (5.15), `huggingface/transformers#52262` (open) |
+| Muse-Glimmer upstream | `vllm-project/vllm#51655` merge `6adad08767583f52eb4d2122111af0bf638ed5e6`; `vllm-project/vllm#75696` merge `db427dc2d09f1f655bbf4bd5ef5b84e1c4cdd6d9`; `vllm-project/vllm#76099` merge `5abeebdb5b181f4c625f00d58ae0cabb58c179d0`; `vllm-project/vllm#60823` `19997aac51`; `vllm-project/vllm#76086` `f84f11ae3d`; `vllm-project/vllm#36847` `494636b29d`; `vllm-project/vllm#45161` `18d87a87dc`; `huggingface/transformers#47867` (5.15), `huggingface/transformers#52262` (open) |
 | Muse-Glimmer checkpoint | `meta-models/Muse-Glimmer-1.5-30B` sha `4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa` (59,553,253,376 B, 1,436 tensors); `Muse-Glimmer-30B` `1b461a26…`; `-INT4` `a40eef96…`; `-NVFP4` `10be8b0a…`; `-assistant` `f8417c12…`; community checkpoints listed in §5.1 |
 | Muse-Glimmer fork paths | `vllm/v1/attention/backends/cuda_paged_attn.py:252-256,315-439,441-453,519-586`; `vllm/v1/attention/ops/chunked_prefill_paged_decode.py:27-53,450-472,735-773`; `vllm/v1/attention/ops/prefix_prefill.py:1178-1240`; `vllm/v1/attention/ops/triton_unified_attention.py:879-946,1030-1049`; `vllm/model_executor/layers/attention/attention.py:199-263,519-539`; `vllm/transformers_utils/config.py:463-470`; `vllm/v1/kv_cache_interface.py:91,129-163,248`; `models/utils.py:46-106,327-341,500-517`; `vllm/model_executor/kernels/linear/mixed_precision/exllama.py:18-170` |
 | Measured constants and baselines | `docs/pascal-offload-feasibility.md` §2, §4.2, §4.4, §6.1–§6.3; `docs/pascal-quantization-feasibility.md` §2.6, §3.2, §4.5, §5.1–§5.3; `docs/pascal-fla-gdn-feasibility.md` §4.1–§4.2, §5.5; `docs/pascal-attention-swa-backports.md` §2, §7.4, #16 validation |
