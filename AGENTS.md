@@ -365,6 +365,30 @@ docker build -f docker/Dockerfile.pascal --target test -t vllm-pascal:5-sm61-tes
   `bug`, `docker`/`build`/`ci`, `documentation`; unlabelled items fall to Other
   Changes and `ignore-for-release` is excluded.
 
+**CI & build pipeline:**
+
+- **Active GitHub Actions workflows** (cleaned up in #29; all inherited
+  upstream-only bots and macOS/CPU workflows were removed):
+    - `.github/workflows/pre-commit.yml`: runs automatically on every
+      `pull_request` and `push` to `main` (`pre-commit run --all-files
+      --hook-stage manual` on `ubuntu-latest` / Python 3.12: `ruff`
+      check/format, `typos`, `markdownlint`, `actionlint`, `shellcheck`,
+      `mypy-3.12`, SPDX headers, forbidden imports, config/Docker checks).
+    - `.github/workflows/release.yml`: manual-only via `workflow_dispatch`
+      (`tag`, `dry_run`, `draft`) on `ubuntu-24.04` (`validate` →
+      `ensure-bases` → `ensure-extension` → `build-and-push-release` →
+      `create-release`).
+- **Keep an eye on build failures:**
+    - Check recent workflow status (`gh run list --limit 10`) after pushing a
+      branch, opening/merging a PR, or triggering a release, and inspect any
+      failure immediately (`gh run view <run-id> --log-failed`).
+    - Run the relevant local lint/format checks (`pre-commit`, `ruff`,
+      `markdownlint`, `actionlint`, `mypy-3.12`) before pushing so
+      `pre-commit.yml` stays green.
+    - Never ignore red CI checks or leave broken builds on `main`: fix
+      failures introduced by your changes, and flag any unrelated CI regression
+      to the maintainer.
+
 **Lint/format**:
 
 ```bash
@@ -454,6 +478,23 @@ sweep, startup, mm-processor).
   incremental CMake workflow.
 - setuptools-scm generates `vllm/_version.py` (gitignored); falls back to `"dev"`.
 - Pascal changes need validation on real sm_61 hardware (state model + flags).
+
+**Cleanup & housekeeping:**
+
+- Clean up after yourself on both `hiphop` and `frankenrig` before finishing a
+  task:
+    - Remove temporary directories, scratch files, one-off repro/helper
+      scripts, logs, and ad-hoc test artifacts both inside the repo and under
+      `/tmp` or host scratch paths.
+    - Stop and remove temporary Docker containers (`docker rm -f`), and delete
+      dev, throwaway, or ticket-scoped Docker images (`docker rmi`) once
+      validation is complete. Keep canonical shared images
+      (`vllm-pascal:5-sm61`, `vllm-pascal:5-sm61-test`, pinned
+      `build-base`/`runtime-base`) and persistent caches (`$HOME/.cache/triton`,
+      BuildKit cache) intact unless explicitly asked to prune them.
+    - Remove temporary git worktrees (`git worktree remove`) and delete merged
+      local/remote ticket branches per `.github/copilot-instructions.md`.
+    - Verify `git status` is clean before pushing or handing off a branch.
 
 ## 7. Pascal notes
 
