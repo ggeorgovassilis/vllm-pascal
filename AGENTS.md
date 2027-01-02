@@ -181,7 +181,7 @@ merge of `main` at `001d1b67f`, report/docs `1c6e47953`, test nit-fix
   checkpoint; root cause later isolated and fixed in #16: hybrid block-major
   KV write stride). See [docs/pascal-fla-gdn-feasibility.md](docs/pascal-fla-gdn-feasibility.md)
   and the README's
-  [Qwen3.6 recipe](README.md#run-qwen36-35b-a3b-on-8x-p104-100).
+  [Qwen3.6 recipe](README.md#run-qwen36-35b-a3b).
 
 The #16 branch `16-pascal-attention-swa-backports` (merged into `main` at merge
 commit `34e79bd7f`; commits `aeb58aae7`..`49ab1ab56`: SWA fix `aeb58aae7`,
@@ -407,11 +407,11 @@ sweep, startup, mm-processor).
 
 The validated worked examples are the README's Docker recipes:
 [Build the Docker image](README.md#build-the-docker-image),
-[Run Qwen3-ASR on P40](README.md#run-qwen3-asr-on-p40),
-[Run MinerU2.5 on P40](README.md#run-mineru25-on-p40),
-[Run Voxtral Mini 4B on P40](README.md#run-voxtral-mini-4b-on-p40),
-[Run a 256K-context model on 8x P104-100](README.md#run-a-256k-context-model-on-8x-p104-100),
-and [Run Qwen3.6-35B-A3B on 8x P104-100](README.md#run-qwen36-35b-a3b-on-8x-p104-100).
+[Run Qwen3-ASR on P40](README.md#run-qwen3-asr),
+[Run MinerU2.5 on P40](README.md#run-mineru25),
+[Run Voxtral Mini 4B on P40](README.md#run-voxtral-mini-4b),
+[Run a 256K-context model on 8x P104-100](README.md#run-a-256k-context-model),
+and [Run Qwen3.6-35B-A3B on 8x P104-100](README.md#run-qwen36-35b-a3b).
 The P40 is one documented Pascal GPU — check the actual GPU in the live
 environment rather than assuming a P40.
 
@@ -517,7 +517,7 @@ environment rather than assuming a P40.
   `CUDA_PAGED_ATTN` backend works as of the #16 fix below; the #17
   measurements used `--attention-backend TRITON_ATTN`, which remains a valid
   alternative). Exact command and
-  measurements: [README](README.md#run-qwen36-35b-a3b-on-8x-p104-100) and
+  measurements: [README](README.md#run-qwen36-35b-a3b) and
   [docs/pascal-fla-gdn-feasibility.md](docs/pascal-fla-gdn-feasibility.md).
     - Measured on the branch test image `vllm-pascal:17-sm61-test`
       (`0.1.dev14646+g368c453aa`): health 395 s, model load 186.2 s, KV 0.87 GiB
@@ -660,7 +660,7 @@ environment rather than assuming a P40.
   261K-token serving, prefix caching/chunked prefill and `TRITON_ATTN`
   regressions all validated on real sm_61; see the #2 note in
   [docker/README.md](docker/README.md) and the README's
-  [256K recipe](README.md#run-a-256k-context-model-on-8x-p104-100).
+  [256K recipe](README.md#run-a-256k-context-model).
 
 Both were originally filed against the old `ghcr.io/sasha0552/vllm:v0.9.0` image
 (V0 engine + XFormers), **not** the V1-only tree at `main`. #1 is resolved in
