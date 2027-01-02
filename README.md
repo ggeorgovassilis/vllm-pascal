@@ -12,16 +12,48 @@ Upstream vLLM was forked by [uaysk/vllm-pascal](https://github.com/uaysk/vllm-pa
 
 ![vLLM](docs/assets/logos/vllm-logo-text-light.png)
 
-**Easy, fast, and cheap LLM serving for everyone**
+<h3 align="center">Easy, fast, and cheap LLM serving for everyone</h3>
 
 [Documentation](https://docs.vllm.ai) · [Blog](https://blog.vllm.ai/) · [Paper](https://arxiv.org/abs/2309.06180) · [Twitter/X](https://x.com/vllm_project) · [User Forum](https://discuss.vllm.ai) · [Developer Slack](https://slack.vllm.ai)
 
 ---
 
+## Fork progress since creation
+
+This fork revives the uaysk Pascal effort from upstream vLLM at `5d6aae457`
+(~March 2026). Since then, `main` has delivered:
+
+- **Models**: Qwen3-ASR-1.7B (speech-to-text and realtime), Voxtral Mini 4B
+  Realtime, MinerU2.5 (Qwen2-VL) document parsing, and Qwen3/Qwen3-Next/Qwen3.5
+  model support. Qwen3-4B-Instruct-2507 serves a 262,144-token context on
+  8× P104-100, and Qwen3.6-35B-A3B runs at TP=8 from a GPTQ-Int4 checkpoint on
+  the same cluster.
+- **Operational features**: a Docker-first Pascal (`sm_61`) build with pinned
+  `torch==2.10.0+cu126` base images, a precompiled-extension artifact and a
+  slim test image ([docker/README.md](docker/README.md)); 256K-context serving
+  with chunked prefill and prefix caching; a pre-Volta `eager` compile backend
+  for tensor-parallel startup; sm_61 quantization for AWQ and
+  compressed-tensors WNA16 dense models
+  ([quantization report](docs/pascal-quantization-feasibility.md)); and
+  RAM/MoE offloading backports with measured capacity guidance
+  ([offload feasibility report](docs/pascal-offload-feasibility.md)).
+- **Important fixes**: Pascal 48 KiB shared-memory guards across the Triton
+  attention and FLA kernels; memory-bounded long-context and sliding-window
+  attention; the sliding-window window-size off-by-one; hybrid attention/Mamba
+  KV-cache write stride (fixes default `CUDA_PAGED_ATTN` serving of
+  Qwen3.5-family hybrid GDN models); bf16 packing for CUDA 12.2; and
+  Pascal-safe sampling and attention fallbacks.
+- **Upstream vLLM backports**: attention (`prefix_prefill`, `TRITON_ATTN`),
+  MoE/V1 scheduling and KV handling, FLA/GDN kernels (including
+  Qwen3-Next/Qwen3.5 tensor-parallel sharding) and offloader fixes. The fork
+  keeps a frozen base and backports selectively instead of rebasing; details
+  are in the [attention/SWA backports report](docs/pascal-attention-swa-backports.md)
+  and [FLA/GDN report](docs/pascal-fla-gdn-feasibility.md).
+
 ## Build and run with Docker
 
-This fork is patched to run vLLM on NVIDIA Tesla P40 / Pascal (`sm_61`) and
-has been validated with `Qwen/Qwen3-ASR-1.7B`,
+This fork is patched to run vLLM on Pascal (`sm_61`) GPUs such as the NVIDIA
+Tesla P40 and P104-100, and has been validated with `Qwen/Qwen3-ASR-1.7B`,
 `mistralai/Voxtral-Mini-4B-Realtime-2602`, and
 `opendatalab/MinerU2.5-2509-1.2B`.
 
@@ -30,6 +62,8 @@ Validated models on this fork:
 - `Qwen/Qwen3-ASR-1.7B`
 - `mistralai/Voxtral-Mini-4B-Realtime-2602`
 - `opendatalab/MinerU2.5-2509-1.2B`
+- `Qwen/Qwen3-4B-Instruct-2507` (256K context on 8× P104-100)
+- `palmfuture/Qwen3.6-35B-A3B-GPTQ-Int4` (Qwen3.6-35B-A3B at TP=8 on 8× P104-100)
 
 The commands below are the reproducible path used to build and run this fork on
 P40 entirely inside Docker.
@@ -183,9 +217,8 @@ docker run --gpus all --rm -p 8012:8012 -e VLLM_WORKER_MULTIPROC_METHOD=spawn \
 ### Run a 256K-context model on 8x P104-100
 
 On a cluster of 8x NVIDIA P104-100 (8 GB, `sm_61`) the default Pascal attention
-path serves `Qwen3-4B-Instruct-2507` with a 262,144-token context. Build
-`vllm-pascal:5-sm61` from a tree containing the #2 fixes (branch
-`2-sm61-256k-context` or `main` once merged):
+path serves `Qwen3-4B-Instruct-2507` with a 262,144-token context. The #2 fixes
+are merged into `main`; build `vllm-pascal:5-sm61` from `main`:
 
 ```bash
 docker run --gpus all --rm -p 8013:8013 -e VLLM_WORKER_MULTIPROC_METHOD=spawn \
