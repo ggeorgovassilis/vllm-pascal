@@ -47,6 +47,12 @@ Pull the floating release image:
 docker pull ghcr.io/ggeorgovassilis/vllm-pascal:latest
 ```
 
+> **GHCR access:** a newly published GHCR package may be private until its
+> visibility is changed to public in the GitHub package settings. If
+> `docker pull ghcr.io/ggeorgovassilis/vllm-pascal:...` fails with an
+> authorisation error, authenticate with `docker login ghcr.io` (or make the
+> package public).
+
 Release images are built and published by the [release workflow](docker/README.md#release-workflow); see [GitHub Releases](https://github.com/ggeorgovassilis/vllm-pascal/releases) for the tags that already exist. For reproducible deployments, pin an immutable release tag such as `ghcr.io/ggeorgovassilis/vllm-pascal:vX.Y.Z` (for example `:v0.1.0` once that release exists) or the `@sha256:...` digest recorded in the release notes. Release candidates use `vX.Y.Z-rc.N` and never move `latest`; see [Published release images (GHCR)](docker/README.md#published-release-images-ghcr) for the full tag scheme (`vX.Y.Z-sm61`, floating `vX.Y`, `sm61`, `sha-<short>`).
 
 Check the image version:

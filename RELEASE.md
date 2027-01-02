@@ -1,5 +1,11 @@
 # Releasing vLLM
 
+> **Note:** This file is inherited upstream vLLM release documentation kept for
+> reference and does not describe this fork's releases. For
+> `ggeorgovassilis/vllm-pascal` releases, see the
+> [release tagging procedure](docker/README.md#release-tagging-procedure) and
+> [release workflow](docker/README.md#release-workflow) in `docker/README.md`.
+
 vLLM releases offer a reliable version of the code base, packaged into a binary format that can be conveniently accessed via [PyPI](https://pypi.org/project/vllm). These releases also serve as key milestones for the development team to communicate with the community about newly available features, improvements, and upcoming changes that could affect users, including potential breaking changes.
 
 ## Release Cadence and Versioning

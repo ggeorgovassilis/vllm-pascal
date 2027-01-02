@@ -82,6 +82,12 @@ docker pull ghcr.io/ggeorgovassilis/vllm-pascal:v0.1.0
 docker pull ghcr.io/ggeorgovassilis/vllm-pascal@sha256:<digest>
 ```
 
+> **GHCR access:** a newly published GHCR package may be private until its
+> visibility is changed to public in the GitHub package settings. If
+> `docker pull ghcr.io/ggeorgovassilis/vllm-pascal:...` fails with an
+> authorisation error, authenticate with `docker login ghcr.io` (or make the
+> package public).
+
 ## Quick start
 
 Pulling the published release image is the default path (see
