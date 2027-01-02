@@ -184,16 +184,7 @@ FROM ${PRECOMPILED_EXTENSION_IMAGE} AS precompiled-extension
 # Inherits the pinned runtime base (Python 3.12 venv, torch, CUDA runtime) and
 # does NOT reference BUILD_BASE_IMAGE: this stage only assembles the full Python
 # wheel from the precompiled extension artifact, so no CUDA devel toolkit or
-# native compiler is needed. Install the minimal Python build frontend required
-# by setup.py/pyproject.toml (setuptools, wheel, setuptools-scm and
-# grpcio-tools for gRPC proto generation), matching the source `wheel` stage's
-# build requirements so the generated wheel includes the same gRPC proto modules
-# and license/notice metadata. grpcio-tools==1.78.0 requires protobuf<7 while
-# runtime-base ships a newer protobuf, so the repo's protobuf constraint is
-# applied explicitly for this build-stage install. `git` is also required:
-# setuptools-scm's file finder uses it to include tracked package data
-# (chat-template .jinja files, the gRPC .proto, config JSON/README files) in
-# the wheel, matching the source `wheel` stage built on the build base.
+# native compiler is needed.
 FROM ${RUNTIME_BASE_IMAGE} AS wheel-precompiled
 
 ARG TORCH_CUDA_ARCH_LIST
@@ -211,9 +202,17 @@ ENV CC=/usr/bin/gcc-12 \
 
 WORKDIR /workspace/vllm-pascal
 
-COPY --from=precompiled-extension /precompiled /precompiled-wheels
-COPY . .
-
+# Install the minimal Python build frontend required by setup.py/pyproject.toml
+# (setuptools, wheel, setuptools-scm and grpcio-tools for gRPC proto
+# generation), matching the source `wheel` stage's build requirements so the
+# generated wheel includes the same gRPC proto modules and license/notice
+# metadata. grpcio-tools==1.78.0 requires protobuf<7 while runtime-base ships a
+# newer protobuf, so the repo's protobuf constraint is applied explicitly for
+# this build-stage install. `git` is also required: setuptools-scm's file finder
+# uses it to include tracked package data (chat-template .jinja files, the gRPC
+# .proto, config JSON/README files) in the wheel, matching the source `wheel`
+# stage built on the build base. Keep these before the COPY lines so they are
+# cached across local Python-only rebuilds.
 RUN apt-get update -y \
     && apt-get install -y --no-install-recommends git \
     && rm -rf /var/lib/apt/lists/*
@@ -225,6 +224,9 @@ RUN --mount=type=cache,id=vllm-pascal-pip,target=/root/.cache/pip \
         "setuptools-scm>=8" \
         "grpcio-tools==1.78.0" \
         "protobuf>=5.29.6,!=6.30.*,!=6.31.*,!=6.32.*,!=6.33.0.*,!=6.33.1.*,!=6.33.2.*,!=6.33.3.*,!=6.33.4.*"
+
+COPY --from=precompiled-extension /precompiled /precompiled-wheels
+COPY . .
 
 # Verify that the artifact was built for the same native inputs as this source
 # tree (manifest key must equal PRECOMPILED_WHEEL_KEY), then assemble the full
