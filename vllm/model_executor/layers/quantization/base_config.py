@@ -18,10 +18,20 @@ else:
 class QuantizeMethodBase(ABC):
     """Base class for different quantized methods."""
 
+    requires_device_loading: bool = True
+    """Whether post-load processing requires parameters on the target device."""
+
     # Whether this method creates weights on meta device for online quantization.
     # When True, weights are created on meta device and quantized layer-wise
     # in process_weights_after_loading, reducing peak memory during loading.
     uses_meta_device: bool = False
+
+    supports_pre_processed_weights: bool = False
+    """
+    Whether `process_weights_after_loading` supports running under
+    `weights_already_processed`. Methods must skip tensor transforms in
+    that mode; the loader driver rejects methods that do not declare support.
+    """
 
     @abstractmethod
     def create_weights(

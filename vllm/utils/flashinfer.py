@@ -180,6 +180,18 @@ def has_flashinfer_moe() -> bool:
 
 
 @functools.cache
+def has_flashinfer_topk_varlen_gvr2() -> bool:
+    """Return `True` if FlashInfer ships the `gvr_2` varlen top-k backend.
+
+    Fork stub matching the upstream API (`vllm/utils/flashinfer.py`): the fork
+    does not enable FlashInfer's `gvr_2` varlen top-k backend (FlashInfer is
+    unavailable on Pascal), so this always returns `False` for upstream Qwen4
+    indexer callers.
+    """
+    return False
+
+
+@functools.cache
 def has_flashinfer_cutedsl() -> bool:
     """Return ``True`` if FlashInfer cutedsl module is available."""
     return (

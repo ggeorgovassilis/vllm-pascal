@@ -346,6 +346,11 @@ class Platform:
         return (current_capability.to_int() // 10) == (capability // 10)
 
     @classmethod
+    def is_arch_support_pdl(cls) -> bool:
+        """Does the current platform support PDL (Programmatic Dependent Launch)?"""
+        return False
+
+    @classmethod
     def get_device_name(cls, device_id: int = 0) -> str:
         """Get the name of a device."""
         raise NotImplementedError

@@ -30,6 +30,7 @@ from .cache import CacheConfig
 from .compilation import CompilationConfig, CompilationMode, CUDAGraphMode
 from .device import DeviceConfig
 from .ec_transfer import ECTransferConfig
+from .engram import EngramConfig, model_has_engram_layers
 from .kernel import KernelConfig
 from .kv_events import KVEventsConfig
 from .kv_transfer import KVTransferConfig
@@ -374,6 +375,8 @@ class VllmConfig:
     """Model weight offloading configuration."""
     attention_config: AttentionConfig = Field(default_factory=AttentionConfig)
     """Attention configuration."""
+    engram_config: EngramConfig | None = None
+    """N-gram embedding storage and sharding settings."""
     kernel_config: KernelConfig = Field(default_factory=KernelConfig)
     """Kernel configuration."""
     lora_config: LoRAConfig | None = None
@@ -493,6 +496,10 @@ class VllmConfig:
             vllm_factors.append("None")
         if self.attention_config:
             vllm_factors.append(self.attention_config.compute_hash())
+        else:
+            vllm_factors.append("None")
+        if self.engram_config:
+            vllm_factors.append(self.engram_config.compute_hash())
         else:
             vllm_factors.append("None")
         if self.lora_config:
@@ -772,6 +779,7 @@ class VllmConfig:
             )
 
         self.try_verify_and_update_config()
+        self._resolve_and_verify_engram_config()
 
         if self.model_config is not None:
             self.model_config.verify_with_parallel_config(self.parallel_config)
@@ -1669,6 +1677,25 @@ class VllmConfig:
                     f"but got '{self.load_config.load_format}'. "
                     f"Model: {self.model_config.model}"
                 )
+
+    def _resolve_and_verify_engram_config(self) -> None:
+        """Resolve defaults and validate n-gram embedding settings."""
+        model_config = self.model_config
+        speculative_config = self.speculative_config
+        # Draft configs inherit the target's communication groups and settings.
+        # Validate the target because the draft may disable n-gram embeddings.
+        if (
+            speculative_config is not None
+            and model_config is speculative_config.draft_model_config
+        ):
+            model_config = speculative_config.target_model_config
+        if self.engram_config is None:
+            if not model_has_engram_layers(model_config):
+                return
+            self.engram_config = EngramConfig()
+        self.engram_config.verify_model_config(model_config)
+        self.engram_config.verify_parallel_config(self.parallel_config)
+        logger.info_once("Resolved Engram configuration: %s", str(self.engram_config))
 
     def compile_debug_dump_path(self) -> Path | None:
         """Returns a rank-aware path for dumping
