@@ -309,7 +309,11 @@ jobs:
           fi
 
           echo "Building and publishing precompiled extension image: ${extension_ref}"
-          python3 docker/scripts/precompiled_wheel.py build --pull-bases
+          # Cap compile parallelism: the stock ubuntu-24.04 runner has 4 vCPU
+          # and 16 GB RAM, and the Dockerfile default MAX_JOBS=16 can exhaust
+          # memory and kill the runner during the native extension build.
+          python3 docker/scripts/precompiled_wheel.py build --pull-bases \
+            --max-jobs 2 --nvcc-threads 1
           python3 docker/scripts/precompiled_wheel.py publish
 
   build-and-push-release:

@@ -29,8 +29,13 @@ Usage (from anywhere; paths are resolved from the repo):
   python3 docker/scripts/precompiled_wheel.py key
   python3 docker/scripts/precompiled_wheel.py image-ref
   python3 docker/scripts/precompiled_wheel.py build [--registry REG] [--no-cache]
+      [--max-jobs N] [--nvcc-threads N]
   python3 docker/scripts/precompiled_wheel.py verify
   python3 docker/scripts/precompiled_wheel.py publish [--registry REG]  # pushes; not run locally
+
+``build --max-jobs`` / ``--nvcc-threads`` forward ``MAX_JOBS`` /
+``NVCC_THREADS`` build args to the ``precompiled-wheel-export`` target. When
+omitted, the Dockerfile defaults are used unchanged.
 
 Local cold-build consumption (after `build`):
   python3 docker/scripts/build_pascal.sh            # auto-selects precompiled
@@ -220,6 +225,8 @@ def build_artifact(
     ccache_cache_id: str | None = None,
     deps_cache_id: str | None = None,
     pull_bases: bool = False,
+    max_jobs: int | None = None,
+    nvcc_threads: int | None = None,
 ) -> dict:
     base_build_ref, base_runtime_ref = base_images.image_refs(
         base_images.compute_tag(), registry
@@ -266,6 +273,10 @@ def build_artifact(
             cmd += ["--build-arg", f"CCACHE_CACHE_ID={ccache_cache_id}"]
         if deps_cache_id:
             cmd += ["--build-arg", f"DEPS_CACHE_ID={deps_cache_id}"]
+        if max_jobs is not None:
+            cmd += ["--build-arg", f"MAX_JOBS={max_jobs}"]
+        if nvcc_threads is not None:
+            cmd += ["--build-arg", f"NVCC_THREADS={nvcc_threads}"]
         if no_cache:
             cmd.append("--no-cache")
         cmd.append(".")
@@ -379,6 +390,19 @@ def main() -> int:
         "instead of requiring them to exist locally",
     )
     parser.add_argument(
+        "--max-jobs",
+        type=int,
+        default=None,
+        help="build: forward MAX_JOBS=<n> to the extension build (default: Dockerfile default)",
+    )
+    parser.add_argument(
+        "--nvcc-threads",
+        type=int,
+        default=None,
+        help="build: forward NVCC_THREADS=<n> to the extension build "
+        "(default: Dockerfile default)",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="publish: print the push command without executing it",
@@ -419,6 +443,8 @@ def main() -> int:
             ccache_cache_id=args.ccache_cache_id,
             deps_cache_id=args.deps_cache_id,
             pull_bases=args.pull_bases,
+            max_jobs=args.max_jobs,
+            nvcc_threads=args.nvcc_threads,
         )
         return 0
 
