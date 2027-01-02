@@ -347,7 +347,7 @@ Triggers:
 
 The workflow has five jobs:
 
-1. **`validate`** (`ubuntu-latest`): resolves the tag, checks that it is an
+1. **`validate`** (`ubuntu-24.04`): resolves the tag, checks that it is an
    annotated tag on an ancestor of `origin/main`, runs
    `python3 docker/scripts/base_images.py check`, and computes the PEP 440
    version, `is_prerelease`, `BASE_TAG`, `NATIVE_KEY`, previous release tag
@@ -371,7 +371,7 @@ The workflow has five jobs:
    tag. It then pushes the image with the [tag scheme](#tag-scheme), OCI
    labels, BuildKit provenance (`mode=min`) and SBOM (`sbom: true`), and
    records the immutable digest.
-5. **`create-release`** (`ubuntu-latest`): collects merged pull requests and
+5. **`create-release`** (`ubuntu-24.04`): collects merged pull requests and
    closed issues, requests GitHub's generated notes (categorised by
    [`.github/release.yml`](../.github/release.yml)), collects commits since
    the previous release tag (or the latest 200 non-merge commits for a first
@@ -421,22 +421,17 @@ jobs; `packages: write` for GHCR pushes; `id-token: write` for the release
 image build; and `contents: write`, `issues: read`, `pull-requests: read` and
 `models: read` for release creation.
 
-### Heavy build runner
+### Build runner
 
-`validate` and `create-release` run on `ubuntu-latest`. The `ensure-bases`,
-`ensure-extension` and `build-and-push-release` jobs use the repository
-variable `PASCAL_RELEASE_RUNNER` when it is set, otherwise `ubuntu-latest`:
+All release jobs run on the stock GitHub-hosted Ubuntu 24.04 LTS runner
+(`ubuntu-24.04`: 4 vCPU, 16 GB RAM, standard runner storage). The
+`ensure-bases`, `ensure-extension` and `build-and-push-release` jobs first run a
+disk-reclaim step gated on `runner.environment == 'github-hosted'`.
 
-```yaml
-runs-on: ${{ vars.PASCAL_RELEASE_RUNNER || 'ubuntu-latest' }}
-```
-
-Set `PASCAL_RELEASE_RUNNER` to a runner label with enough disk and CPU for the
-multi-GB base images and the native extension build. On GitHub-hosted runners
-each heavy job first runs a disk-reclaim step. The hash-keyed base and
-extension cache images are large and are published to GHCR on first use for a
-new `BASE_TAG`/`NATIVE_KEY`; later Python-only releases reuse them. To
-pre-seed them:
+The hash-keyed base and extension cache images are large and are published to
+GHCR on first use for a new `BASE_TAG`/`NATIVE_KEY`; later Python-only releases
+reuse them. Pre-seeding them is optional if the first build is too large for
+the standard runner:
 
 ```bash
 python3 docker/scripts/base_images.py build --push
