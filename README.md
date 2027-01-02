@@ -27,9 +27,9 @@ This fork revives the uaysk Pascal effort from upstream vLLM at `5d6aae457` (~Ma
 - **Important fixes**: Pascal 48 KiB shared-memory guards across Triton attention and FLA kernels; memory-bounded long-context and sliding-window attention; sliding-window window-size off-by-one; hybrid attention/Mamba KV-cache write stride (default `CUDA_PAGED_ATTN` for Qwen3.5-family hybrid GDN models); bf16 packing for CUDA 12.2; Pascal-safe sampling and attention fallbacks.
 - **Upstream vLLM backports**: attention (`prefix_prefill`, `TRITON_ATTN`), MoE/V1 scheduling and KV handling, FLA/GDN kernels (including Qwen3-Next/Qwen3.5 tensor-parallel sharding) and offloader fixes. The fork keeps a frozen base and backports selectively instead of rebasing; details in the [attention/SWA backports report](docs/pascal-attention-swa-backports.md) and [FLA/GDN report](docs/pascal-fla-gdn-feasibility.md).
 
-## Build and run with Docker
+## Run with Docker
 
-This fork is patched to run vLLM on Pascal (`sm_61`) GPUs and has been validated with the models listed below. The commands build and run this fork entirely inside Docker.
+This fork is patched to run vLLM on Pascal (`sm_61`) GPUs and has been validated with the models listed below. Published release images are pushed to GitHub Container Registry (GHCR) by the release workflow; the commands below pull or build, and run, this fork entirely inside Docker.
 
 Validated models on this fork:
 
@@ -39,9 +39,30 @@ Validated models on this fork:
 - `Qwen/Qwen3-4B-Instruct-2507` (256K context)
 - `palmfuture/Qwen3.6-35B-A3B-GPTQ-Int4` (Qwen3.6-35B-A3B)
 
-### Build the Docker image
+### Quickstart
 
-Build the base images first (one-time, and again after any pin or requirements change), then build the runtime image `vllm-pascal:5-sm61` (uses the precompiled extension when available locally, otherwise compiles from source):
+Pull the floating release image:
+
+```bash
+docker pull ghcr.io/ggeorgovassilis/vllm-pascal:latest
+```
+
+Release images are built and published by the [release workflow](docker/README.md#release-workflow); see [GitHub Releases](https://github.com/ggeorgovassilis/vllm-pascal/releases) for the tags that already exist. For reproducible deployments, pin an immutable release tag such as `ghcr.io/ggeorgovassilis/vllm-pascal:vX.Y.Z` (for example `:v0.1.0` once that release exists) or the `@sha256:...` digest recorded in the release notes. Release candidates use `vX.Y.Z-rc.N` and never move `latest`; see [Published release images (GHCR)](docker/README.md#published-release-images-ghcr) for the full tag scheme (`vX.Y.Z-sm61`, floating `vX.Y`, `sm61`, `sha-<short>`).
+
+Check the image version:
+
+```bash
+docker run --rm ghcr.io/ggeorgovassilis/vllm-pascal:latest \
+  /opt/venv/bin/python -c 'import vllm; print(vllm.__version__)'
+```
+
+The serving recipes below use `ghcr.io/ggeorgovassilis/vllm-pascal:latest`; substitute a pinned release tag or digest in production.
+
+### Build from source (optional)
+
+Local building is only needed for development or to test unreleased changes. It produces the local image `vllm-pascal:5-sm61`; substitute that local tag for `ghcr.io/ggeorgovassilis/vllm-pascal:latest` in the recipes below.
+
+Build the base images first (one-time, and again after any pin or requirements change), then build the runtime image (uses the precompiled extension when available locally, otherwise compiles from source):
 
 ```bash
 python3 docker/scripts/base_images.py build
@@ -54,7 +75,7 @@ Plain-Docker equivalent:
 docker build -f docker/Dockerfile.pascal -t vllm-pascal:5-sm61 .
 ```
 
-The image targets only Pascal `sm_61` (+ `compute_61` PTX) and therefore skips the FlashAttention/FlashInfer fast paths Pascal cannot use. See [`docker/README.md`](docker/README.md) for the full recipe (pinned base images, precompiled extension artefact, caching).
+The image targets only Pascal `sm_61` (+ `compute_61` PTX) and therefore skips the FlashAttention/FlashInfer fast paths Pascal cannot use. See [`docker/README.md`](docker/README.md) for the full build recipe (pinned base images, precompiled extension artefact, caching) and the [release tagging procedure](docker/README.md#release-tagging-procedure).
 
 ### Run Qwen3-ASR
 
@@ -62,7 +83,7 @@ Use eager execution with conservative scheduler settings:
 
 ```bash
 docker run --gpus all --rm -p 8010:8010 -e VLLM_WORKER_MULTIPROC_METHOD=spawn \
-  vllm-pascal:5-sm61 \
+  ghcr.io/ggeorgovassilis/vllm-pascal:latest \
   vllm serve Qwen/Qwen3-ASR-1.7B \
     --host 0.0.0.0 --port 8010 --served-model-name qwen3-asr-rt \
     --hf-overrides '{"architectures":["Qwen3ASRRealtimeGeneration"]}' \
@@ -75,13 +96,13 @@ To cache model weights between runs, mount the Hugging Face cache, e.g. `-v ~/.c
 
 ### Run a 256K-context model
 
-Serve `Qwen/Qwen3-4B-Instruct-2507` with a 262,144-token context. The #2 long-context fixes are merged into `main`; build `vllm-pascal:5-sm61` from `main`. Set `--tensor-parallel-size` to the number of GPUs; the example derives it from `nvidia-smi`:
+Serve `Qwen/Qwen3-4B-Instruct-2507` with a 262,144-token context. The #2 long-context fixes are merged into `main` and included in release images published from `main`; when building locally, build `vllm-pascal:5-sm61` from `main` (see [Build from source (optional)](#build-from-source-optional)). Set `--tensor-parallel-size` to the number of GPUs; the example derives it from `nvidia-smi`:
 
 ```bash
 GPUS=$(nvidia-smi --list-gpus | wc -l)
 docker run --gpus all --rm -p 8013:8013 -e VLLM_WORKER_MULTIPROC_METHOD=spawn \
   --shm-size 4g \
-  vllm-pascal:5-sm61 \
+  ghcr.io/ggeorgovassilis/vllm-pascal:latest \
   vllm serve Qwen/Qwen3-4B-Instruct-2507 \
     --host 0.0.0.0 --port 8013 --served-model-name Qwen3-4B-Instruct-2507 \
     --dtype half --max-model-len 262144 --gpu-memory-utilization 0.95 \
@@ -108,7 +129,7 @@ docker run -d --name qwen36 --gpus all --shm-size 4g \
   -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 \
   -e VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS=2400 -e TRITON_CACHE_DIR=/triton-cache \
   -e VLLM_WORKER_MULTIPROC_METHOD=spawn \
-  vllm-pascal:5-sm61 \
+  ghcr.io/ggeorgovassilis/vllm-pascal:latest \
   vllm serve /models/qwen3.6-35b-a3b-gptq-int4 \
     --host 0.0.0.0 --port 8023 --served-model-name qwen3.6-35b-a3b \
     --tensor-parallel-size "$GPUS" --dtype half --enforce-eager \

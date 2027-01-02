@@ -16,6 +16,7 @@ The recipe is split into two pinned base images plus the application image:
 | `ghcr.io/ggeorgovassilis/vllm-pascal-runtime-base:<base-tag>` | [`Dockerfile.pascal-base`](Dockerfile.pascal-base) target `runtime-base` | CUDA 12.9.1 base, gcc-12/g++-12/python-dev (Triton runtime compiler), venv, torch 2.10.0+cu126, runtime requirements only (no pytest, no build tools) |
 | `ghcr.io/ggeorgovassilis/vllm-pascal-extension:<native-key>` | [`Dockerfile.precompiled-artifact`](Dockerfile.precompiled-artifact) | precompiled Pascal native-extension wheel + manifest |
 | `vllm-pascal:5-sm61` | [`Dockerfile.pascal`](Dockerfile.pascal) target `runtime` or `runtime-precompiled` | runtime base + small vLLM wheel layer |
+| `ghcr.io/ggeorgovassilis/vllm-pascal:<tag>` | [`Dockerfile.pascal`](Dockerfile.pascal) target `runtime-precompiled` | published release image; see [Published release images (GHCR)](#published-release-images-ghcr) |
 
 `<base-tag>` is the truncated SHA-256 of the base recipe inputs
 (`docker/Dockerfile.pascal-base`, `requirements/build.txt`,
@@ -26,11 +27,83 @@ The recipe is split into two pinned base images plus the application image:
 truncated SHA-256 of the native build inputs; see
 [Precompiled extension wheel](#precompiled-extension-wheel).
 
+## Published release images (GHCR)
+
+Release images are published to GitHub Container Registry by
+[`.github/workflows/release.yml`](../.github/workflows/release.yml) (see
+[Release workflow](#release-workflow)); pull them as shown in the
+[README quickstart](../README.md#quickstart).
+
+| Property | Value |
+|---|---|
+| Repository | `ghcr.io/ggeorgovassilis/vllm-pascal` |
+| Built from | [`Dockerfile.pascal`](Dockerfile.pascal) target `runtime-precompiled` (runtime base + precompiled Pascal extension; no source compilation at release time) |
+| Platform | `linux/amd64` |
+| GPU target | Pascal `sm_61`: `TORCH_CUDA_ARCH_LIST=6.1+PTX` (`sm_61` SASS + `compute_61` PTX) |
+| Base images | pinned hash-tagged bases at `BASE_TAG` (`python3 docker/scripts/base_images.py tag`), currently `sha256-39ad81479a7374f5` |
+| PyTorch / CUDA | `torch==2.10.0+cu126` wheels; CUDA 12.9.1 toolkit for extension builds |
+| vLLM version | stamped from the release tag with `SETUPTOOLS_SCM_PRETEND_VERSION` (for example `v0.1.0` → `0.1.0`, `v0.1.0-rc.1` → `0.1.0rc1`) |
+
+Each published image carries the OCI labels
+`org.opencontainers.image.source=https://github.com/ggeorgovassilis/vllm-pascal`,
+`org.opencontainers.image.version=<release tag>`,
+`org.opencontainers.image.revision=<git commit>`,
+`org.opencontainers.image.created=<RFC 3339 timestamp>`,
+`org.opencontainers.image.description=vLLM V1 for NVIDIA Pascal (sm_61)`,
+plus `org.opencontainers.image.title`, `.vendor` and `.licenses`. Pushes attach
+BuildKit provenance (`mode=min`) and an SBOM (`sbom: true`). Every release also
+records the immutable image digest
+(`ghcr.io/ggeorgovassilis/vllm-pascal@sha256:...`) in the GitHub Release notes.
+
+### Tag scheme
+
+| Tag | Published for | Notes |
+|---|---|---|
+| `vX.Y.Z` | stable | immutable per release |
+| `vX.Y.Z-sm61` | stable | explicit `sm_61` alias of the same image |
+| `vX.Y` | stable | floating minor tag, updated by each stable `vX.Y.*` release |
+| `latest`, `sm61` | stable | floating aliases, updated by stable releases only |
+| `sha-<short>` | stable and pre-release | 7-character release commit SHA for traceability |
+| `vX.Y.Z-rc.N` | pre-release | immutable release-candidate tag |
+| `vX.Y.Z-rc.N-sm61` | pre-release | explicit `sm_61` alias for the release candidate |
+
+Stable releases move the floating `vX.Y`, `latest` and `sm61` tags;
+pre-releases (`vX.Y.Z-rc.N`) **never** move `latest`, `sm61` or the floating
+minor tag. Release tags are created as described in the
+[release tagging procedure](#release-tagging-procedure); see
+[GitHub Releases](https://github.com/ggeorgovassilis/vllm-pascal/releases) for
+tags that already exist.
+
+```bash
+docker pull ghcr.io/ggeorgovassilis/vllm-pascal:latest
+# Pin a release (example: v0.1.0, once that release exists):
+docker pull ghcr.io/ggeorgovassilis/vllm-pascal:v0.1.0
+# Or pin the immutable digest recorded in the GitHub Release:
+docker pull ghcr.io/ggeorgovassilis/vllm-pascal@sha256:<digest>
+```
+
 ## Quick start
 
-The single obvious build command picks the precompiled extension artefact when
-one exists locally for the current native key and otherwise compiles
-`csrc-build` from source:
+Pulling the published release image is the default path (see
+[Published release images (GHCR)](#published-release-images-ghcr)):
+
+```bash
+docker pull ghcr.io/ggeorgovassilis/vllm-pascal:latest
+docker run --rm ghcr.io/ggeorgovassilis/vllm-pascal:latest \
+  /opt/venv/bin/python -c 'import vllm; print(vllm.__version__)'
+```
+
+Use `ghcr.io/ggeorgovassilis/vllm-pascal:vX.Y.Z` (for example `:v0.1.0`) or a
+`@sha256:...` digest in place of `:latest` when reproducibility matters.
+
+### Local build from source (optional, development)
+
+Local building is for development or for testing unreleased changes. It
+produces the local image `vllm-pascal:5-sm61`; substitute that local tag for
+`ghcr.io/ggeorgovassilis/vllm-pascal:latest` in the serving recipes. The
+single obvious build command picks the precompiled extension artefact when one
+exists locally for the current native key and otherwise compiles `csrc-build`
+from source:
 
 ```bash
 # one-time, and after changing version pins or requirements/*.txt (local tags; no push):
@@ -61,8 +134,10 @@ refs the application recipe expects. To use a mirror or different names,
 override `--build-arg BUILD_BASE_IMAGE=... --build-arg RUNTIME_BASE_IMAGE=...`
 (or `IMAGE_REGISTRY=...` for bake/`build_pascal.sh`).
 
-All `build`/`publish` helpers are run from the host; nothing in this repository
-pushes to an external registry as part of the local workflow.
+All `build`/`publish` helpers are run from the host; local workflow helpers
+push to an external registry only when a publish step is explicitly invoked.
+The release workflow (see [Release workflow](#release-workflow)) is the
+automated publisher for release images and their cache images.
 
 ## Base images
 
@@ -162,7 +237,12 @@ python3 docker/scripts/precompiled_wheel.py build        # build wheel, write lo
 python3 docker/scripts/precompiled_wheel.py verify       # verify manifest/wheel/image for current key
 python3 docker/scripts/precompiled_wheel.py publish      # push artefact image to registry
 python3 docker/scripts/precompiled_wheel.py build --no-cache  # force cold native rebuild of the artefact
+python3 docker/scripts/precompiled_wheel.py build --pull-bases  # allow BuildKit to pull missing base images
 ```
+
+`build` requires the pinned base images to exist locally unless `--pull-bases`
+is passed, in which case BuildKit pulls missing bases from the registry (the
+release workflow uses `--pull-bases` in its `ensure-extension` job).
 
 Consume it locally without compiling (`csrc-build` is not in this chain):
 
@@ -198,6 +278,197 @@ If no artefact is available, the source build remains fully supported
 4. Consumers can keep using `build_pascal.sh` after `docker pull` of the keyed
    image, or pass `PRECOMPILED_EXTENSION_IMAGE=...:<native-key>`; the build
    still validates the manifest key against the source tree.
+
+## Release tagging procedure
+
+Release tags are created on commits that are already merged into `main` and
+validated on real `sm_61` hardware (for example `frankenrig`). Use annotated
+SemVer 2.0 tags that are PEP 440-compatible so `setuptools-scm` derives
+`vllm.__version__` without `VLLM_VERSION_OVERRIDE`:
+
+| Tag form | Example | `vllm.__version__` | GitHub Release |
+|---|---|---|---|
+| `vMAJOR.MINOR.PATCH` | `v0.1.0` | `0.1.0` | stable |
+| `vMAJOR.MINOR.PATCH-rc.N` | `v0.1.0-rc.1` | `0.1.0rc1` | pre-release |
+
+Rules:
+
+- Create **annotated** tags (`git tag -a`) on a commit already merged into
+  `main`; the workflow rejects lightweight tags, malformed tags and commits
+  that are not ancestors of `origin/main`.
+- Never re-tag or force-push an existing stable tag. To fix a bad release,
+  publish a new patch version.
+- Avoid non-PEP-440 suffixes (for example `-pascal.1`); the `validate` job only
+  accepts `vMAJOR.MINOR.PATCH` and `vMAJOR.MINOR.PATCH-rc.N`, and
+  `setuptools-scm` cannot produce a clean PEP 440 version from other suffixes.
+- Pre-releases (`vX.Y.Z-rc.N`) are for validation; they never move the
+  floating `latest`, `sm61` or `vX.Y` tags. Tag the stable `vX.Y.Z` only after
+  the candidate has been validated.
+
+Example:
+
+```bash
+git checkout main
+git pull --ff-only
+git tag -a vX.Y.Z -m "Release vX.Y.Z"
+git push origin vX.Y.Z
+```
+
+Pushing the tag triggers the [release workflow](#release-workflow). The
+workflow can also be started with `workflow_dispatch` for an existing tag (for
+example for a dry run or a draft); the annotated tag must already exist in the
+repository.
+
+## Release workflow
+
+[`.github/workflows/release.yml`](../.github/workflows/release.yml) validates
+the tag, ensures the hash-keyed cache images exist, builds, smoke-tests and
+pushes the release image, and creates the GitHub Release.
+
+Triggers:
+
+- `push` of a tag matching `v*` (the `validate` job then enforces the strict
+  `vMAJOR.MINOR.PATCH` / `vMAJOR.MINOR.PATCH-rc.N` pattern).
+- `workflow_dispatch` with inputs:
+
+| Input | Type | Default | Meaning |
+|---|---|---|---|
+| `tag` | string, required | — | release tag to validate and publish (e.g. `v0.1.0` or `v0.1.0-rc.1`) |
+| `dry_run` | boolean | `false` | validate, build and smoke-test without pushing images or creating/editing a release |
+| `draft` | boolean | `false` | create or update the GitHub Release as a draft |
+
+`dry_run` and `draft` are ignored for tag pushes and treated as `false`.
+
+The workflow has five jobs:
+
+1. **`validate`** (`ubuntu-latest`): resolves the tag, checks that it is an
+   annotated tag on an ancestor of `origin/main`, runs
+   `python3 docker/scripts/base_images.py check`, and computes the PEP 440
+   version, `is_prerelease`, `BASE_TAG`, `NATIVE_KEY`, previous release tag
+   and image tags.
+2. **`ensure-bases`**: checks GHCR for the hash-keyed
+   `ghcr.io/ggeorgovassilis/vllm-pascal-build-base:<BASE_TAG>` and
+   `ghcr.io/ggeorgovassilis/vllm-pascal-runtime-base:<BASE_TAG>` images with
+   `docker buildx imagetools inspect`; when present the build is skipped,
+   otherwise only the missing bases are built and pushed via the
+   `pascal-build-base-push` / `pascal-runtime-base-push` bake targets.
+3. **`ensure-extension`**: checks GHCR for
+   `ghcr.io/ggeorgovassilis/vllm-pascal-extension:<NATIVE_KEY>`; when missing
+   it runs `python3 docker/scripts/precompiled_wheel.py build --pull-bases`
+   followed by `python3 docker/scripts/precompiled_wheel.py publish`.
+4. **`build-and-push-release`**: builds `Dockerfile.pascal` target
+   `runtime-precompiled` for `linux/amd64` with `SETUPTOOLS_SCM_PRETEND_VERSION`
+   set to the release version and `TORCH_CUDA_ARCH_LIST=6.1+PTX`. It runs a
+   GPU-free smoke check
+   (`docker run --rm <image> /opt/venv/bin/python -c 'import vllm; print(vllm.__version__)'`)
+   and fails unless `vllm.__version__` matches the version derived from the
+   tag. It then pushes the image with the [tag scheme](#tag-scheme), OCI
+   labels, BuildKit provenance (`mode=min`) and SBOM (`sbom: true`), and
+   records the immutable digest.
+5. **`create-release`** (`ubuntu-latest`): collects merged pull requests and
+   closed issues, requests GitHub's generated notes (categorised by
+   [`.github/release.yml`](../.github/release.yml)), collects commits since
+   the previous release tag (or the latest 200 non-merge commits for a first
+   release), and assembles the notes with
+   `.github/scripts/generate_release_notes.py`. The release is marked
+   pre-release for `vX.Y.Z-rc.N`; if a release for the tag already exists it is
+   edited in place.
+
+The base and extension cache images are keyed by their inputs (`BASE_TAG` from
+`docker/scripts/base_images.py`, `NATIVE_KEY` from
+`docker/scripts/precompiled_wheel.py`). A release that leaves the native inputs
+and dependency pins unchanged reuses them and only rebuilds the small vLLM
+wheel/runtime layer; a changed base tag or native key builds and publishes new
+cache images on first use. They can be pre-seeded outside a release run with
+`python3 docker/scripts/base_images.py build --push` and
+`python3 docker/scripts/precompiled_wheel.py build --pull-bases` followed by
+`python3 docker/scripts/precompiled_wheel.py publish`.
+
+**Release notes.** `.github/scripts/generate_release_notes.py` writes two
+sections:
+
+- **AI-Generated Executive Summary**: best-effort summary from the GitHub
+  Models API. Failures (missing token, rate limit, network error) log a warning
+  and emit a placeholder so the release is never blocked.
+- **Deterministic Structured Changelog**: GitHub-generated notes grouped by
+  [`.github/release.yml`](../.github/release.yml), merged pull requests, closed
+  issues, upstream `vllm-project/vllm#N` backport references, the commit list
+  since the previous tag, and an **Artifact & Verification** block with the
+  immutable image tag/digest, published tags, `vllm.__version__`, commit,
+  `BASE_TAG`, `NATIVE_KEY`, `torch==2.10.0+cu126`, CUDA `12.9.1`,
+  `TORCH_CUDA_ARCH_LIST=6.1+PTX` and the GitHub compare link.
+
+**Dry runs and drafts.** With `dry_run=true` the workflow validates, checks the
+cache images, builds the runtime image locally, runs the version smoke check
+and generates the release notes, then prints the planned tags and notes to the
+GitHub Actions step summary. It does not push images or create/edit the GitHub
+Release. Because a dry run never builds or pushes cache images, the
+`ensure-bases` and `ensure-extension` jobs fail with a clear error if the
+required base/extension images are missing from GHCR; publish them first (run
+the workflow for the tag without `dry_run`, or pre-seed them as above), then
+re-run the dry run. With `draft=true` the workflow creates or updates the
+GitHub Release as a draft; image publishing is unaffected.
+
+**Permissions.** The workflow declares top-level `permissions: {}` and grants
+each job only what it needs: `contents: read` for validation, cache and build
+jobs; `packages: write` for GHCR pushes; `id-token: write` for the release
+image build; and `contents: write`, `issues: read`, `pull-requests: read` and
+`models: read` for release creation.
+
+### Heavy build runner
+
+`validate` and `create-release` run on `ubuntu-latest`. The `ensure-bases`,
+`ensure-extension` and `build-and-push-release` jobs use the repository
+variable `PASCAL_RELEASE_RUNNER` when it is set, otherwise `ubuntu-latest`:
+
+```yaml
+runs-on: ${{ vars.PASCAL_RELEASE_RUNNER || 'ubuntu-latest' }}
+```
+
+Set `PASCAL_RELEASE_RUNNER` to a runner label with enough disk and CPU for the
+multi-GB base images and the native extension build. On GitHub-hosted runners
+each heavy job first runs a disk-reclaim step. The hash-keyed base and
+extension cache images are large and are published to GHCR on first use for a
+new `BASE_TAG`/`NATIVE_KEY`; later Python-only releases reuse them. To
+pre-seed them:
+
+```bash
+python3 docker/scripts/base_images.py build --push
+python3 docker/scripts/precompiled_wheel.py build --pull-bases
+python3 docker/scripts/precompiled_wheel.py publish
+```
+
+### Release-note labels and configuration
+
+[`.github/release.yml`](../.github/release.yml) configures the GitHub-generated
+release notes used by the `create-release` job. Create and apply these topic
+labels to issues and pull requests:
+
+| Category | Labels |
+|---|---|
+| Pascal Attention & Kernels | `attention`, `kernels` |
+| Quantization & Offloading | `quantization`, `offloading` |
+| Model Support & Recipes | `models`, `recipes` |
+| Bug Fixes | `bug` |
+| Docker, Build & CI | `docker`, `build`, `ci` |
+| Documentation | `documentation` |
+| Other Changes | `*` (unlabelled items fall through here) |
+
+Items labelled `ignore-for-release` are excluded from the notes. Unlabelled
+items, or items with labels not listed above, fall through to **Other
+Changes**.
+
+The AI summary is optional and configurable with repository variables and
+secrets:
+
+| Name | Kind | Default | Notes |
+|---|---|---|---|
+| `AI_SUMMARY_MODEL` | variable | `openai/gpt-4o-mini` | GitHub Models model name |
+| `AI_SUMMARY_ENDPOINT` | variable | `https://models.github.ai/inference/chat/completions` | chat-completions endpoint |
+| `AI_SUMMARY_TOKEN` | secret | `GITHUB_TOKEN` | token for the AI call; the fallback `GITHUB_TOKEN` needs `models: read` (granted to `create-release`) |
+
+AI-summary failures are non-blocking: a warning is logged and a placeholder
+summary is published alongside the deterministic changelog.
 
 ## Runtime image defaults
 
@@ -291,7 +562,9 @@ This is a runtime flag/documentation note only; no engine code is changed.
   or FlashInfer cubin/JIT-cache artefacts are installed.
 - The default image has no pytest; the optional test target adds a pinned
   pytest subset only, not the full `requirements/test.txt` suite.
-- Build and publish helpers are run from the host; nothing is pushed to an
-  external registry unless you explicitly log in and run the publish step.
+- Local build and publish helpers are run from the host; local helpers push to
+  an external registry only when you explicitly log in and run a publish step.
+  The [release workflow](#release-workflow) is the automated publisher for
+  release images and cache images.
 - The base images and precompiled extension artefact are large; pulling or
   pushing them is the main network cost when they are not local.

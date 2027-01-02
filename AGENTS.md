@@ -21,7 +21,7 @@ merged upstream.
 | `#15` branch | `15-pascal-quantization` (commits `3f3087d1e`..`ed0235847`: code `3f3087d1e`, report `cbfb4d9b0`, docs `ed0235847`); merged into `main` (merge commit `5cd0561c4`) |
 | `#17` branch | `17-pascal-fla-gdn` (commits `37afbfc76`..`19a7114c7`: code `37afbfc76`, `368c453aa`; merge of `main` `9d40e935e` at `001d1b67f`; report/docs `1c6e47953`; test nit-fix `19a7114c7`); merged into `main` (merge commit `a220b20cf`) |
 | `#16` branch | `16-pascal-attention-swa-backports` (commits `aeb58aae7`..`49ab1ab56`: SWA fix `aeb58aae7`, hybrid KV write-stride fix `0467eeb31`, `#75084` `819f21204`, prefix_prefill backports `bd8ae9939`, MoE backports `16af91202`, TRITON_ATTN backports `6918984dc`; merges `54805dd74`, `c67e40da7`, `05b8d7e74`, `1c8b32bc7`; report/docs `90c568150`, `b7a4b0888`, `49ab1ab56`); merged into `main` (merge commit `34e79bd7f`) |
-| Tags | none in this clone (`git describe --tags` fails) |
+| Tags | none in this clone yet (`git describe --tags` fails); release tags are annotated SemVer `vX.Y.Z` / `vX.Y.Z-rc.N` created on merged `main` commits via [`.github/workflows/release.yml`](.github/workflows/release.yml) (see [docker/README.md](docker/README.md#release-tagging-procedure)) |
 
 Five commits by `uaysk` sit on `5d6aae457`, ending at `36e14f2c1`: `148ea5381`
 (Tesla sm_61 + Qwen3 ASR runtime fixes), `e82f25c05` (Voxtral Mini 4B Realtime
@@ -261,8 +261,8 @@ remaining in-repo documentation is:
 
 | Path | Covers |
 |---|---|
-| [README.md](README.md) | Overview; authoritative validated build/run path (P40 recipes, 8x P104-100 256K-context recipe and Qwen3.6-35B-A3B recipe; see Pascal notes) |
-| [docker/README.md](docker/README.md) | Supported Pascal Docker build recipe: pinned base images, precompiled extension artifact, build/publish workflow, caching/parallelism timings, optional slim test target, smoke-run notes, #2 256K long-context QA note |
+| [README.md](README.md) | Overview; published GHCR release image quickstart and authoritative validated serving recipes (Qwen3-ASR, 8x P104-100 256K-context and Qwen3.6-35B-A3B), optional local build from source, Pascal notes |
+| [docker/README.md](docker/README.md) | Supported Pascal Docker build recipe and release management: published GHCR release images and tag scheme, release tagging procedure, release workflow (jobs, dry-run/draft, heavy runner, release-note labels/AI config), pinned base images, precompiled extension artifact, build/publish workflow, caching/parallelism timings, optional slim test target, smoke-run notes, #2 256K long-context QA note |
 | [docs/pascal-offload-feasibility.md](docs/pascal-offload-feasibility.md) | #18 spike report: measured frankenrig baseline (PCIe Gen1 ×4 ~0.8 GB/s/GPU, UVA on sm_61, SATA storage), offloader audit and backports, resident-vs-UVA-vs-prefetch benchmark matrix and failures, storage-streaming no-go, go/no-go envelopes for #13/#19, known gaps |
 | [docs/pascal-quantization-feasibility.md](docs/pascal-quantization-feasibility.md) | #15 report: capability gates and per-scheme floors, 8 upstream software-dequant/online-requant PRs (all inert on current sm_61 paths), Qwen4 FP8 / NemoChonk MXFP4 envelopes, prototype P1–P3, #15 implementation and real sm_61 validation (§2.6) |
 | [docs/pascal-fla-gdn-feasibility.md](docs/pascal-fla-gdn-feasibility.md) | #17 report: FLA/GDN 48 KiB compile audit and guards, `#36242`/`#78248`/`#74616` backports, Qwen3.6-35B-A3B checkpoint/format analysis, canonical baseline, validated `TRITON_ATTN` serving recipe, `CUDA_PAGED_ATTN` hybrid-decode root-cause diagnosis (root cause fixed in #16), open items |
@@ -312,6 +312,50 @@ docker build -f docker/Dockerfile.pascal --target test -t vllm-pascal:5-sm61-tes
 - Smoke runs on the Ada test host must pass `attention_backend="TRITON_ATTN"`
   explicitly; on Pascal the default priority (`CUDA_PAGED_ATTN` →
   `TRITON_ATTN`) applies.
+
+**Releases / GHCR** (details in
+[docker/README.md](docker/README.md#published-release-images-ghcr) and
+[docker/README.md](docker/README.md#release-workflow)):
+
+- **Tag convention:** annotated SemVer 2.0 tags that are PEP 440-compatible,
+  created on commits already merged into `main` and validated on real `sm_61`:
+  stable `vMAJOR.MINOR.PATCH` (e.g. `v0.1.0`) and pre-release
+  `vMAJOR.MINOR.PATCH-rc.N` (e.g. `v0.1.0-rc.1` → `vllm.__version__`
+  `0.1.0rc1`). Never re-tag or force-push an existing stable tag; avoid
+  non-PEP-440 suffixes such as `-pascal.1`.
+- **Workflow:** `.github/workflows/release.yml` triggers on `v*` tag pushes and
+  `workflow_dispatch` (`tag`, `dry_run`, `draft`), with jobs `validate`,
+  `ensure-bases`, `ensure-extension`, `build-and-push-release` and
+  `create-release`. `dry_run=true` validates, builds locally, smoke-checks
+  `vllm.__version__` and prints notes without pushing/creating a release, so
+  the hash-keyed base/extension cache images must already exist in GHCR;
+  `draft=true` creates/updates a draft Release.
+- **GHCR release image:** `ghcr.io/ggeorgovassilis/vllm-pascal` (target
+  `runtime-precompiled`, `linux/amd64`, `6.1+PTX`, `torch==2.10.0+cu126`, CUDA
+  12.9.1, OCI labels, BuildKit provenance/SBOM). Stable releases publish
+  `vX.Y.Z`, `vX.Y.Z-sm61`, floating `vX.Y`, `latest`, `sm61` and `sha-<short>`;
+  pre-releases publish only `vX.Y.Z-rc.N`, `vX.Y.Z-rc.N-sm61` and `sha-<short>`
+  and never move `latest`, `sm61` or the floating minor tag. The immutable
+  digest is recorded in the GitHub Release.
+- **Version stamping:** `SETUPTOOLS_SCM_PRETEND_VERSION` is set from the release
+  tag for the release build so `vllm.__version__` matches the tag; the GPU-free
+  smoke check fails the workflow on mismatch.
+- **Heavy build runner:** the `PASCAL_RELEASE_RUNNER` repository variable routes
+  `ensure-bases`/`ensure-extension`/`build-and-push-release` to a runner with
+  enough disk/CPU; default `ubuntu-latest` runs a disk-reclaim step. The
+  hash-keyed base images (`BASE_TAG`) and extension image (`NATIVE_KEY`) are
+  large, published on first use and reused by Python-only releases; pre-seed
+  with `base_images.py build --push` and
+  `precompiled_wheel.py build --pull-bases` + `publish`.
+- **Release notes:** `.github/scripts/generate_release_notes.py` combines a
+  best-effort AI summary (placeholder fallback; optional `AI_SUMMARY_MODEL`
+  default `openai/gpt-4o-mini`, `AI_SUMMARY_ENDPOINT`, `AI_SUMMARY_TOKEN`
+  fallback `GITHUB_TOKEN` with `models: read`) with a deterministic changelog
+  (GitHub-generated notes, merged PRs, closed issues, upstream backport refs,
+  commits, `Artifact & Verification` block). `.github/release.yml` categories:
+  `attention`/`kernels`, `quantization`/`offloading`, `models`/`recipes`,
+  `bug`, `docker`/`build`/`ci`, `documentation`; unlabelled items fall to Other
+  Changes and `ignore-for-release` is excluded.
 
 **Lint/format**:
 
@@ -406,7 +450,8 @@ sweep, startup, mm-processor).
 ## 7. Pascal notes
 
 The validated worked examples are the README's Docker recipes:
-[Build the Docker image](README.md#build-the-docker-image),
+[Quickstart](README.md#quickstart),
+[Build from source (optional)](README.md#build-from-source-optional),
 [Run Qwen3-ASR on P40](README.md#run-qwen3-asr),
 [Run a 256K-context model on 8x P104-100](README.md#run-a-256k-context-model),
 and [Run Qwen3.6-35B-A3B on 8x P104-100](README.md#run-qwen36-35b-a3b).
@@ -641,7 +686,12 @@ environment rather than assuming a P40.
   builds its own precompiled extension artifact via
   `docker/scripts/precompiled_wheel.py` (local/registry, keyed to native
   inputs).
-- No git tags breaks `tools/check_repo.sh` (fetch tags or `VLLM_VERSION_OVERRIDE`).
+- No release tags exist in a fresh clone until tagged; until a release tag
+  exists `tools/check_repo.sh` fails (`git describe --tags`). Fetch tags
+  (`git fetch --tags`) or set `VLLM_VERSION_OVERRIDE` /
+  `SETUPTOOLS_SCM_PRETEND_VERSION`. Release tags are annotated SemVer
+  `vX.Y.Z` / `vX.Y.Z-rc.N` (see
+  [docker/README.md](docker/README.md#release-tagging-procedure)).
 - Two dev hosts (see §2 Development platforms): `hiphop` (RTX 4060, targets sm_6.1) and `frankenrig` (8x P104-100, Pascal, real sm_61 validation target). Verify which host you're on before assuming GPU/Pascal.
 
 **Known issues** (filed 2026-12-26, label `bug`):
