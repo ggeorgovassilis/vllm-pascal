@@ -92,14 +92,14 @@ targeted code/tests on topic branches merged into
 - Removed `_run_sdpa_sliding_window_prefill` and the dead `elif`. Sliding-window
   layers now deterministically route through `chunked_prefill_paged_decode`
   (`vllm/v1/attention/backends/cuda_paged_attn.py:548-581`):
-  - **prefill/extend** → `prefix_prefill.context_attention_fwd`
-    (`vllm/v1/attention/ops/prefix_prefill.py:918`): the sm_61-tiled Triton
-    `_fwd_kernel` when it fits the 48 KiB shared-memory limit, otherwise its
-    bounded tiled online-softmax torch fallback
-    (`_run_torch_sdpa_prefix_prefill`, `prefix_prefill.py:80`);
-  - **decode** → the Triton 2D paged-attention kernel with `SLIDING_WINDOW`
-    (`vllm/v1/attention/ops/triton_unified_attention.py:91`, mask at `:288`),
-    or, above the 48 KiB limit, the bounded key-tiled torch decode fallback.
+    - **prefill/extend** → `prefix_prefill.context_attention_fwd`
+      (`vllm/v1/attention/ops/prefix_prefill.py:918`): the sm_61-tiled Triton
+      `_fwd_kernel` when it fits the 48 KiB shared-memory limit, otherwise its
+      bounded tiled online-softmax torch fallback
+      (`_run_torch_sdpa_prefix_prefill`, `prefix_prefill.py:80`);
+    - **decode** → the Triton 2D paged-attention kernel with `SLIDING_WINDOW`
+      (`vllm/v1/attention/ops/triton_unified_attention.py:91`, mask at `:288`),
+      or, above the 48 KiB limit, the bounded key-tiled torch decode fallback.
 - The custom CUDA paged-attention kernels have no sliding-window masking and
   stay disabled for SWA layers (`cuda_paged_attn.py:355-356`).
 - `CudaPagedAttentionImpl._paged_sliding_window()` (`cuda_paged_attn.py:439-453`)
@@ -203,12 +203,12 @@ native rebuild. A native stride-aware `reshape_and_cache` (passing
   vectorized 16-byte key store, and an inherently strided value store; it has
   no shared/local memory and no FP8/per-head-scale path below CC 8.9.
 - Measured on real sm_61:
-  - decode-sized calls (`T=1/8`, fp16, `Hkv=2/8`, `D=128/256`):
-    **2.3–4.0 µs of GPU time** per call, **~32–36 µs of host dispatch** in
-    eager mode (generic PyTorch/Python dispatch — a 1-element `add_` costs
-    33.6 µs on the same host);
-  - prefill `T=4096, Hkv=8, D=128, B=16`: **374.7 µs/call** (0.03–0.09 % of a
-    documented 4K prefill on 8× P104-100).
+    - decode-sized calls (`T=1/8`, fp16, `Hkv=2/8`, `D=128/256`):
+      **2.3–4.0 µs of GPU time** per call, **~32–36 µs of host dispatch** in
+      eager mode (generic PyTorch/Python dispatch — a 1-element `add_` costs
+      33.6 µs on the same host);
+    - prefill `T=4096, Hkv=8, D=128, B=16`: **374.7 µs/call** (0.03–0.09 % of a
+      documented 4K prefill on 8× P104-100).
 - The real open upstream analogue is `vllm-project/vllm#61417` (coalesce
   `reshape_and_cache` stores per KV block): unmerged, AMD-measured,
   prefill-only, no decode change, bounded at ~1.3 % E2E even there — not worth

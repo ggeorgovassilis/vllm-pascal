@@ -194,10 +194,10 @@ backport map.
   the `N*H > 65536` `gridDim.y` limit on GDN prefill.
 - **`#74616`** (upstream merge `ce92dca8...`): CUDA autotune pruning wired via
   `prune_configs_by`:
-  - `chunk_delta_h.py:23` drops `BV=64, num_warps=2` for `K > 64` (12 → 9
-    configs; all remaining configs fit 48 KiB per §2.2);
-  - `chunk_o.py:26` drops `BK=BV=128, num_warps=2` (a no-op on sm_61, where
-    `BKV_LIST=[32, 64]` at `chunk_o.py:22`).
+    - `chunk_delta_h.py:23` drops `BV=64, num_warps=2` for `K > 64` (12 → 9
+      configs; all remaining configs fit 48 KiB per §2.2);
+    - `chunk_o.py:26` drops `BK=BV=128, num_warps=2` (a no-op on sm_61, where
+      `BKV_LIST=[32, 64]` at `chunk_o.py:22`).
 
 ### 3.3 Extra findings from the Phase 1c audit (verified (local), unfixed)
 
@@ -282,7 +282,7 @@ Image `vllm-pascal:5-sm61` (`8c268d3f0fb6`, built from merged `main` at
 | Peak GPU memory | 7,187–7,199 MiB of 8,192 MiB per GPU (~1 GiB headroom) |
 | Cold first prefill | ~21 min of `ptxas` on 4 CPUs; needed `VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS=2400` + persistent `TRITON_CACHE_DIR` |
 | Warm generation | 16 greedy tokens in 35.38 s |
-| Raw prompt `The capital of France is` | ` Paris` then repeated token id 0 (`!`) in all runs |
+| Raw prompt `The capital of France is` | `" Paris"` then repeated token id 0 (`!`) in all runs |
 
 No quantization rejection, OOM or shared-memory crash occurred on the
 canonical image. Chat-templated France and raw Germany were coherent, so the
@@ -390,15 +390,15 @@ Needle-answer runs (expected `7641`; all answers correct):
   (stream: `delta.reasoning`); thinking is enabled via
   `chat_template_kwargs: {"enable_thinking": true}` (default true).
 - **Tool calling (`qwen3_coder` parser)**:
-  - no-thinking greedy: **23.274 s**, `finish_reason=tool_calls`,
-    `get_weather {"city":"Paris"}`;
-  - no-thinking sampled: **19.005 s**, same parsed call;
-  - thinking greedy: **105.456 s**, same parsed call;
-  - sampled thinking hit `max_tokens` while still in reasoning (verbose, not
-    corrupted; no tool call emitted in that run).
+    - no-thinking greedy: **23.274 s**, `finish_reason=tool_calls`,
+      `get_weather {"city":"Paris"}`;
+    - no-thinking sampled: **19.005 s**, same parsed call;
+    - thinking greedy: **105.456 s**, same parsed call;
+    - sampled thinking hit `max_tokens` while still in reasoning (verbose, not
+      corrupted; no tool call emitted in that run).
 - **Coherence**: chat "Hello" ×3 → "Hello! How can I help you today?"; raw
-  `The capital of France is` → ` Paris. Paris is a major European city...`;
-  raw `The capital of Germany is` → ` Berlin. Berlin is a city-state...`.
+  `The capital of France is` → `" Paris. Paris is a major European city..."`;
+  raw `The capital of Germany is` → `" Berlin. Berlin is a city-state..."`.
 
 ### 5.7 Prefix caching under `TRITON_ATTN` (recommended ON)
 
@@ -454,9 +454,9 @@ Identical greedy requests on Qwen3.5-0.8B with logprobs show that the
 diverges**:
 
 - "Hello": first token `-0.026` on both; second token TRITON `!` (`-0.125`,
-  then ` How`) vs `CUDA_PAGED_ATTN` `,` (`-0.991`).
+  then `" How"`) vs `CUDA_PAGED_ATTN` `,` (`-0.991`).
 - "Explain why the sky is blue": first token `The` (`-1.201`) both.
-- raw "The capital of France is": first token ` Paris` (`-2.048`, same top-3)
+- raw "The capital of France is": first token `" Paris"` (`-2.048`, same top-3)
   both; second token TRITON `.` (`-0.632`) vs `CUDA_PAGED_ATTN` `,` (`-0.844`).
 
 Prefill (attention/GDN/rotary/KV write) is correct in `CUDA_PAGED_ATTN`; the

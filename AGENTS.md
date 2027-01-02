@@ -181,7 +181,7 @@ merge of `main` at `001d1b67f`, report/docs `1c6e47953`, test nit-fix
   checkpoint; root cause later isolated and fixed in #16: hybrid block-major
   KV write stride). See [docs/pascal-fla-gdn-feasibility.md](docs/pascal-fla-gdn-feasibility.md)
   and the README's
-  [Qwen3.6 recipe](README.md#run-qwen36-35b-a3b-on-8x-p104-100).
+  [Qwen3.6 recipe](README.md#run-qwen36-35b-a3b).
 
 The #16 branch `16-pascal-attention-swa-backports` (merged into `main` at merge
 commit `34e79bd7f`; commits `aeb58aae7`..`49ab1ab56`: SWA fix `aeb58aae7`,
@@ -349,7 +349,7 @@ Fork-added tests:
 - `tests/models/language/generation/test_pascal_hybrid_gdn_decode.py` (#16 opt-in hybrid-GDN decode E2E; requires a real sm_61 GPU and env `VLLM_TEST_PASCAL_HYBRID_GDN_MODEL=/data/models/qwen3.5-0.8b`)
 - `tests/quantization/test_moe_wna16.py` (#16 `#67413` checkpoint-excluded routed experts)
 
-#16 also extends: `tests/v1/attention/test_pascal_long_context_attention.py`,
+\#16 also extends: `tests/v1/attention/test_pascal_long_context_attention.py`,
 `tests/kernels/attention/test_prefix_prefill.py`,
 `tests/kernels/attention/test_triton_unified_attention.py`,
 `tests/kernels/moe/{test_moe,test_moe_align_block_size,test_routing}.py`,
@@ -407,11 +407,9 @@ sweep, startup, mm-processor).
 
 The validated worked examples are the README's Docker recipes:
 [Build the Docker image](README.md#build-the-docker-image),
-[Run Qwen3-ASR on P40](README.md#run-qwen3-asr-on-p40),
-[Run MinerU2.5 on P40](README.md#run-mineru25-on-p40),
-[Run Voxtral Mini 4B on P40](README.md#run-voxtral-mini-4b-on-p40),
-[Run a 256K-context model on 8x P104-100](README.md#run-a-256k-context-model-on-8x-p104-100),
-and [Run Qwen3.6-35B-A3B on 8x P104-100](README.md#run-qwen36-35b-a3b-on-8x-p104-100).
+[Run Qwen3-ASR on P40](README.md#run-qwen3-asr),
+[Run a 256K-context model on 8x P104-100](README.md#run-a-256k-context-model),
+and [Run Qwen3.6-35B-A3B on 8x P104-100](README.md#run-qwen36-35b-a3b).
 The P40 is one documented Pascal GPU — check the actual GPU in the live
 environment rather than assuming a P40.
 
@@ -517,35 +515,35 @@ environment rather than assuming a P40.
   `CUDA_PAGED_ATTN` backend works as of the #16 fix below; the #17
   measurements used `--attention-backend TRITON_ATTN`, which remains a valid
   alternative). Exact command and
-  measurements: [README](README.md#run-qwen36-35b-a3b-on-8x-p104-100) and
+  measurements: [README](README.md#run-qwen36-35b-a3b) and
   [docs/pascal-fla-gdn-feasibility.md](docs/pascal-fla-gdn-feasibility.md).
-  - Measured on the branch test image `vllm-pascal:17-sm61-test`
-    (`0.1.dev14646+g368c453aa`): health 395 s, model load 186.2 s, KV 0.87 GiB
-    / 22,848 tokens, block 272, peak 6,909 MiB of 8,192 MiB per GPU, warm
-    sky TTFT 1.333 s / decode 1.625 tok/s, needle 1,715/3,393/4,872 tokens
-    all `7641`, tool calls parse (`finish_reason=tool_calls`), reasoning
-    separated (`message.reasoning`/`message.content`), prefix-cache hits
-    return correct answers.
-  - **Caveat (pre-existing on `main`, fixed in #16)**: the default
-    `CUDA_PAGED_ATTN` decode path on sm_61 was wrong for Qwen3.5-family hybrid
-    GDN models (tool calls not parsed, wrong needle answers, token-0 loops,
-    corrupt cached-prefix reuse); exonerated #17 changes (canonical and branch
-    images byte-identical on 18/18 controls), GPTQ/MoE, TP=8, prefix
-    caching/chunked prefill and the checkpoint. Root cause isolated and fixed
-    in #16 (hybrid block-major KV write stride). Re-validated on real sm_61
-    with the default `CUDA_PAGED_ATTN` backend: Qwen3.6-35B-A3B TP=8 (health
-    396 s, load 185.08 s, KV 0.87 GiB / 22,848 tokens, peak 6,911 MiB,
-    needle 7641 at 1,715/3,393/4,872 tokens, tool calls parse, prefix-cache
-    hits correct, warm sky TTFT 1.392 s / decode 1.528 tok/s) and
-    Qwen3.5-0.8B; `TRITON_ATTN` remains a working alternative.
-  - Only GPTQ-Int4 is viable on sm_61/TP=8: AWQ-MoE is rejected below CC 75
-    (#15), compressed-tensors W4A16 MoE computes 0 w2 groups at TP=8
-    (`64 // 128 = 0`), GGUF is unsupported, and full BF16/FP16 (~72 GB) does
-    not fit disk/VRAM (RAM expert offload untested).
-  - Cold Triton compile is slow: set `VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS=2400`
-    and mount a persistent `TRITON_CACHE_DIR` (first warm-up request ~450 s);
-    `--mamba-cache-mode all` is rejected (use `align`, which logs an
-    "experimental" warning).
+    - Measured on the branch test image `vllm-pascal:17-sm61-test`
+      (`0.1.dev14646+g368c453aa`): health 395 s, model load 186.2 s, KV 0.87 GiB
+      / 22,848 tokens, block 272, peak 6,909 MiB of 8,192 MiB per GPU, warm
+      sky TTFT 1.333 s / decode 1.625 tok/s, needle 1,715/3,393/4,872 tokens
+      all `7641`, tool calls parse (`finish_reason=tool_calls`), reasoning
+      separated (`message.reasoning`/`message.content`), prefix-cache hits
+      return correct answers.
+    - **Caveat (pre-existing on `main`, fixed in #16)**: the default
+      `CUDA_PAGED_ATTN` decode path on sm_61 was wrong for Qwen3.5-family hybrid
+      GDN models (tool calls not parsed, wrong needle answers, token-0 loops,
+      corrupt cached-prefix reuse); exonerated #17 changes (canonical and branch
+      images byte-identical on 18/18 controls), GPTQ/MoE, TP=8, prefix
+      caching/chunked prefill and the checkpoint. Root cause isolated and fixed
+      in #16 (hybrid block-major KV write stride). Re-validated on real sm_61
+      with the default `CUDA_PAGED_ATTN` backend: Qwen3.6-35B-A3B TP=8 (health
+      396 s, load 185.08 s, KV 0.87 GiB / 22,848 tokens, peak 6,911 MiB,
+      needle 7641 at 1,715/3,393/4,872 tokens, tool calls parse, prefix-cache
+      hits correct, warm sky TTFT 1.392 s / decode 1.528 tok/s) and
+      Qwen3.5-0.8B; `TRITON_ATTN` remains a working alternative.
+    - Only GPTQ-Int4 is viable on sm_61/TP=8: AWQ-MoE is rejected below CC 75
+      (#15), compressed-tensors W4A16 MoE computes 0 w2 groups at TP=8
+      (`64 // 128 = 0`), GGUF is unsupported, and full BF16/FP16 (~72 GB) does
+      not fit disk/VRAM (RAM expert offload untested).
+    - Cold Triton compile is slow: set `VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS=2400`
+      and mount a persistent `TRITON_CACHE_DIR` (first warm-up request ~450 s);
+      `--mamba-cache-mode all` is rejected (use `align`, which logs an
+      "experimental" warning).
 
 **Attention, SWA and verified backports (#16):**
 
@@ -660,7 +658,7 @@ environment rather than assuming a P40.
   261K-token serving, prefix caching/chunked prefill and `TRITON_ATTN`
   regressions all validated on real sm_61; see the #2 note in
   [docker/README.md](docker/README.md) and the README's
-  [256K recipe](README.md#run-a-256k-context-model-on-8x-p104-100).
+  [256K recipe](README.md#run-a-256k-context-model).
 
 Both were originally filed against the old `ghcr.io/sasha0552/vllm:v0.9.0` image
 (V0 engine + XFormers), **not** the V1-only tree at `main`. #1 is resolved in
